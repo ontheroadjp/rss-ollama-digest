@@ -20,6 +20,9 @@ from scheduler import next_occurrence
 PAGE_SIZE = 20
 MAX_FEED_BYTES = 5 * 1024 * 1024
 DEFAULT_TIMEZONE = 'Asia/Tokyo'
+DEFAULT_SORT = 'newest'
+SORT_MODES = ('newest', 'score', 'newest_score')
+COMBINED_SORT_SCORE_HOURS = 0.5
 
 
 class ServiceError(Exception):
@@ -68,6 +71,34 @@ def publication_timestamp(value: str | None) -> float | None:
         return parse_timestamp(value).timestamp()
     except (TypeError, ValueError, OverflowError, OSError):
         return None
+
+
+def normalize_sort(value: str | None) -> str:
+    if value in SORT_MODES:
+        return value
+    return DEFAULT_SORT
+
+
+def combined_rank(relevance_score: int | None, published_at: str | None, created_at: str | None) -> float | None:
+    timestamp = publication_timestamp(published_at)
+    if timestamp is None:
+        timestamp = publication_timestamp(created_at)
+    if timestamp is None:
+        return None
+    score = relevance_score if relevance_score is not None else 0
+    return (timestamp / 3600.0) + score * COMBINED_SORT_SCORE_HOURS
+
+
+def _article_order_clause(sort: str) -> str:
+    if sort == "score":
+        return "(a.relevance_score IS NULL) ASC, a.relevance_score DESC, publication_timestamp(a.published_at) DESC, a.created_at DESC, a.id DESC"
+    if sort == "newest_score":
+        return (
+            "combined_rank(a.relevance_score, a.published_at, a.created_at) DESC, "
+            "(a.relevance_score IS NULL) ASC, a.relevance_score DESC, "
+            "publication_timestamp(a.published_at) DESC, a.created_at DESC, a.id DESC"
+        )
+    return "publication_timestamp(a.published_at) DESC, a.created_at DESC, a.id DESC"
 
 
 def fetch_feed_title(url: str) -> str:
@@ -355,6 +386,7 @@ def articles(path: Path, params: dict[str, str]) -> dict[str, object]:
     status = params.get("status", "0")
     if status not in ("all", "0", "1", "2", "3"):
         status = "0"
+    sort = normalize_sort(params.get("sort"))
     page = page_number(params)
     pattern = f"%{query.replace('!', '!!').replace('%', '!%').replace('_', '!_')}%"
     try:
@@ -364,6 +396,7 @@ def articles(path: Path, params: dict[str, str]) -> dict[str, object]:
         with sqlite3.connect(uri, uri=True) as connection:
             connection.row_factory = sqlite3.Row
             connection.create_function("publication_timestamp", 1, publication_timestamp, deterministic=True)
+            connection.create_function("combined_rank", 3, combined_rank, deterministic=True)
             zone = ZoneInfo(configured_timezone(connection))
             available_feeds = connection.execute("SELECT id, url, title FROM feeds ORDER BY id").fetchall()
             condition = "a.is_skipped = 0 AND (a.title LIKE ? ESCAPE '!' OR a.summary LIKE ? ESCAPE '!')"
@@ -385,13 +418,14 @@ def articles(path: Path, params: dict[str, str]) -> dict[str, object]:
             total = connection.execute(
                 f"SELECT COUNT(*) FROM articles a WHERE {condition}", params
             ).fetchone()[0]
+            order_clause = _article_order_clause(sort)
             rows = connection.execute(
                 f"""SELECT a.id, a.is_read, a.title, a.url, a.summary, a.model, a.published_at, a.created_at,
                            a.relevance_score,
                            COALESCE(NULLIF(f.title, ''), a.feed_title, a.feed_url) AS source_title
                     FROM articles a LEFT JOIN feeds f ON f.url = a.feed_url
                     WHERE {condition}
-                    ORDER BY publication_timestamp(a.published_at) DESC, a.created_at DESC, a.id DESC
+                    ORDER BY {order_clause}
                     LIMIT ? OFFSET ?""",
                 [*params, PAGE_SIZE, (page - 1) * PAGE_SIZE],
             ).fetchall()
@@ -405,7 +439,7 @@ def articles(path: Path, params: dict[str, str]) -> dict[str, object]:
         raise ServiceError('データベースを読み込めません。', 503)
 
     articles = [{**dict(row), "tags": [dict(tag) for tag in article_tags[row["id"]]], "safe_url": safe_url(row["url"]), "published_at": display_timestamp(row["published_at"], zone), "created_at": display_timestamp(row["created_at"], zone)} for row in rows]
-    return dict( error=False, query=query, feed_id=feed_id, tag_id=tag_id, status=status, tags=[dict(tag) for tag in tags], feeds=[dict(feed) for feed in available_feeds], articles=articles, page=page, total=total, page_size=PAGE_SIZE)
+    return dict(error=False, query=query, feed_id=feed_id, tag_id=tag_id, status=status, sort=sort, tags=[dict(tag) for tag in tags], feeds=[dict(feed) for feed in available_feeds], articles=articles, page=page, total=total, page_size=PAGE_SIZE)
 
 
 def update_read_status(path: Path, article_id: int, status: int) -> None:

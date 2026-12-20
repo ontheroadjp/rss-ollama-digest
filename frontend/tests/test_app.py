@@ -347,3 +347,45 @@ def test_reader_excludes_skipped_articles(client):
     page = client.get('/?q=100%25').text
     assert '21 件の記事' in page
     assert '記事 22' not in page
+
+
+def test_sort_selector_score_display_and_persistence(client):
+    with sqlite3.connect(browser.DB_PATH) as connection:
+        connection.execute("INSERT INTO feeds (url, title) VALUES ('https://example.test/rss', '主要ニュース')")
+        feed_id, feed_url = connection.execute('SELECT id, url FROM feeds').fetchone()
+        connection.execute('UPDATE articles SET feed_url = ?', (feed_url,))
+        connection.execute('UPDATE articles SET relevance_score = 95 WHERE id = 1')
+        connection.execute('UPDATE articles SET relevance_score = 0 WHERE id = 2')
+        connection.execute("INSERT INTO tags(name) VALUES ('技術')")
+        tag_id = connection.execute("SELECT id FROM tags WHERE name = '技術'").fetchone()[0]
+        connection.execute('INSERT INTO article_tags VALUES (1, ?)', (tag_id,))
+
+    page = client.get(f'/?sort=score&q=100%25&feed={feed_id}&status=0').text
+    assert 'value="score" selected' in page
+    assert "select[name=\"sort\"]" in page
+    assert page.index('記事 1 ↗') < page.index('記事 2 ↗') < page.index('記事 22 ↗')
+    assert 'おすすめ度 95' in page
+    assert 'おすすめ度 0' in page
+    assert page.count('class="score-badge"') == 2
+    assert f'sort=score&amp;tag={tag_id}' in page
+    assert 'sort=score&amp;page=2' in page
+    assert '<input type="hidden" name="sort" value="score">' in page
+
+    page2 = client.get(f'/?sort=score&q=100%25&feed={feed_id}&status=0&page=2').text
+    assert 'sort=score&amp;page=1' in page2
+    assert '記事 3 ↗' in page2
+
+    tag_filtered = client.get(f'/?sort=score&q=100%25&feed={feed_id}&status=0&tag={tag_id}').text
+    assert '1 件の記事' in tag_filtered
+    assert 'sort=score">すべてのタグ</a>' in tag_filtered
+
+    combined_page = client.get('/?sort=newest_score').text
+    assert 'value="newest_score" selected' in combined_page
+
+    redirect = client.post(
+        '/articles/1/read',
+        data={'is_read': '3', 'q': '100%', 'feed': str(feed_id), 'tag': '', 'status': '0', 'sort': 'newest_score', 'page': '1'},
+        follow_redirects=False,
+    )
+    assert redirect.status_code == 303
+    assert 'sort=newest_score' in redirect.headers['location']

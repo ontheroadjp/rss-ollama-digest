@@ -19,32 +19,33 @@
       </select>
       <noscript><button type="submit">表示</button></noscript>
       <label class="sr-only" for="status">記事の状態</label><select id="status" name="status">{% for value, label in [("all", "すべて"), ("0", "未読"), ("2", "興味ありのみ"), ("3", "読んだ"), ("1", "興味なしのみ")] %}<option value="{{ value }}" {% if status == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+      <label class="sr-only" for="sort">並び順</label><select id="sort" name="sort">{% for value, label in [("newest", "新着順"), ("score", "おすすめ順"), ("newest_score", "新着＋おすすめ順")] %}<option value="{{ value }}" {% if sort == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
       {% if tag_id %}<input type="hidden" name="tag" value="{{ tag_id }}">{% endif %}
     </form>
     <div id="results">
     {% if error %}
       <p class="message" role="alert">データベースを読み込めません。summaries.db とアクセス権を確認してください。</p>
     {% else %}
-      <div class="tag-list" aria-label="タグ一覧">{% if tag_id %}<a href="{{ url_for('index').include_query_params(q=query, feed=feed_id, status=status) }}">すべてのタグ</a>{% endif %}{% for tag in tags %}<a data-tag-id="{{ tag.id }}" data-count="{{ tag.count }}" data-name="{{ tag.name }}" href="{{ url_for('index').include_query_params(q=query, feed=feed_id, status=status, tag=tag.id) }}" {% if tag_id == tag.id|string %}aria-current="true"{% endif %}>{{ tag.name }} ({{ tag.count }})</a>{% endfor %}</div>
+      <div class="tag-list" aria-label="タグ一覧">{% if tag_id %}<a href="{{ url_for('index').include_query_params(q=query, feed=feed_id, status=status, sort=sort) }}">すべてのタグ</a>{% endif %}{% for tag in tags %}<a data-tag-id="{{ tag.id }}" data-count="{{ tag.count }}" data-name="{{ tag.name }}" href="{{ url_for('index').include_query_params(q=query, feed=feed_id, status=status, sort=sort, tag=tag.id) }}" {% if tag_id == tag.id|string %}aria-current="true"{% endif %}>{{ tag.name }} ({{ tag.count }})</a>{% endfor %}</div>
       <p class="count"><span id="article-count" data-count="{{ total }}">{{ total }} 件の記事</span>{% if query %} · 「{{ query }}」の検索結果{% endif %}</p>
       {% for article in articles %}
       <article>
-        <div class="meta"><span>{{ article.published_at or '公開日時なし' }}</span><span>{{ article.model }}</span></div>
+        <div class="meta"><span>{{ article.published_at or '公開日時なし' }}</span><span>{{ article.model }}</span>{% if article.relevance_score is not none %}<span class="score-badge">おすすめ度 {{ article.relevance_score }}</span>{% endif %}</div>
         <h2>{% if article.safe_url %}<a href="{{ article.safe_url }}" target="_blank" rel="noopener noreferrer">{{ article.title }} ↗</a>{% else %}{{ article.title }}{% endif %}</h2>
         <p class="feed-name">{{ article.source_title or 'フィード不明' }}</p>
         <p class="summary">{{ article.summary }}</p>
         <p class="saved">保存日時 {{ article.created_at }}</p>
-        {% if article.tags %}<p class="tags">{% for tag in article.tags %}<a data-tag-id="{{ tag.id }}" href="{{ url_for('index').include_query_params(q=query, feed=feed_id, status=status, tag=tag.id) }}">{{ tag.name }}</a> {% endfor %}</p>{% endif %}
+        {% if article.tags %}<p class="tags">{% for tag in article.tags %}<a data-tag-id="{{ tag.id }}" href="{{ url_for('index').include_query_params(q=query, feed=feed_id, status=status, sort=sort, tag=tag.id) }}">{{ tag.name }}</a> {% endfor %}</p>{% endif %}
         <form class="read-form" data-article-id="{{ article.id }}" method="post" action="{{ url_for('update_read_status', article_id=article.id) }}">
-          <input type="hidden" name="q" value="{{ query }}"><input type="hidden" name="feed" value="{{ feed_id }}"><input type="hidden" name="tag" value="{{ tag_id }}"><input type="hidden" name="status" value="{{ status }}"><input type="hidden" name="page" value="{{ page }}">
+          <input type="hidden" name="q" value="{{ query }}"><input type="hidden" name="feed" value="{{ feed_id }}"><input type="hidden" name="tag" value="{{ tag_id }}"><input type="hidden" name="status" value="{{ status }}"><input type="hidden" name="sort" value="{{ sort }}"><input type="hidden" name="page" value="{{ page }}">
           <button type="submit" name="is_read" value="1" {% if article.is_read == 1 %}aria-pressed="true"{% endif %}>興味なし</button><button type="submit" name="is_read" value="3" {% if article.is_read == 3 %}aria-pressed="true"{% endif %}>既読</button><button type="submit" name="is_read" value="2" {% if article.is_read == 2 %}aria-pressed="true"{% endif %}>興味あり</button>
         </form>
       </article>
       {% else %}<p class="message">{% if total %}このページに記事はありません。{% elif query or feed_id %}一致する記事はありません。{% else %}記事はまだ保存されていません。{% endif %}</p>{% endfor %}
       <nav aria-label="ページ移動">
-        {% if page > 1 %}<a href="{{ url_for('index').include_query_params(q=query, feed=feed_id, tag=tag_id, status=status, page=page-1) }}">← 前へ</a>{% endif %}
+        {% if page > 1 %}<a href="{{ url_for('index').include_query_params(q=query, feed=feed_id, tag=tag_id, status=status, sort=sort, page=page-1) }}">← 前へ</a>{% endif %}
         <span>{{ page }} ページ</span>
-        {% if page * page_size < total %}<a href="{{ url_for('index').include_query_params(q=query, feed=feed_id, tag=tag_id, status=status, page=page+1) }}">次へ →</a>{% endif %}
+        {% if page * page_size < total %}<a href="{{ url_for('index').include_query_params(q=query, feed=feed_id, tag=tag_id, status=status, sort=sort, page=page+1) }}">次へ →</a>{% endif %}
       </nav>
     {% endif %}
     </div>
@@ -84,6 +85,7 @@
       updateResults();
     });
     searchForm.querySelector('select[name="status"]').addEventListener('change', () => { clearTimeout(searchTimer); updateResults(); });
+    searchForm.querySelector('select[name="sort"]').addEventListener('change', () => { clearTimeout(searchTimer); updateResults(); });
     searchForm.addEventListener('submit', event => { event.preventDefault(); clearTimeout(searchTimer); updateResults(); });
     document.addEventListener('submit', async event => {
         const form = event.target;
