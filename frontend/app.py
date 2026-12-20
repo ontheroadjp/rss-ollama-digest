@@ -90,7 +90,7 @@ def create_app(path: Path | None = None, *, run_executor: bool = True) -> FastAP
             return render(request, 'index.html', context)
         except services.ServiceError:
             return render(request, 'index.html', dict(error=True, query='', feed_id='', tag_id='', status='0',
-                tags=[], feeds=[], articles=[], page=1, total=0, page_size=20), 503)
+                sort=services.DEFAULT_SORT, tags=[], feeds=[], articles=[], page=1, total=0, page_size=20), 503)
 
     @application.get('/admin', name='feeds', include_in_schema=False)
     def admin(request: Request):
@@ -101,8 +101,8 @@ def create_app(path: Path | None = None, *, run_executor: bool = True) -> FastAP
         return RedirectResponse('/admin' + ('?' + request.url.query if request.url.query else ''), status_code=307)
 
     @application.get('/api/articles')
-    def articles(q: str = '', feed: str = '', tag: str = '', status: str = '0', page: int = 1):
-        return services.articles(database, dict(q=q, feed=feed, tag=tag, status=status, page=str(page)))
+    def articles(q: str = '', feed: str = '', tag: str = '', status: str = '0', sort: str = services.DEFAULT_SORT, page: int = 1):
+        return services.articles(database, dict(q=q, feed=feed, tag=tag, status=status, sort=sort, page=str(page)))
 
     @application.put('/api/articles/{article_id}/state')
     def article_state(article_id: int, value: ReadInput):
@@ -248,11 +248,12 @@ def create_app(path: Path | None = None, *, run_executor: bool = True) -> FastAP
 
     @application.post('/articles/{article_id}/read', name='update_read_status', include_in_schema=False)
     def read_form(request: Request, article_id: int, is_read: str = Form(''), q: str = Form(''),
-                  feed: str = Form(''), tag: str = Form(''), status: str = Form('0'), page: str = Form('1')):
+                  feed: str = Form(''), tag: str = Form(''), status: str = Form('0'),
+                  sort: str = Form(services.DEFAULT_SORT), page: str = Form('1')):
         if is_read not in ('0', '1', '2', '3'):
             raise services.ServiceError('有効な記事状態を指定してください。')
         services.update_read_status(database, article_id, int(is_read))
-        return RedirectResponse('/?' + urlencode(dict(q=q, feed=feed, tag=tag, status=status, page=page)), status_code=303)
+        return RedirectResponse('/?' + urlencode(dict(q=q, feed=feed, tag=tag, status=status, sort=services.normalize_sort(sort), page=page)), status_code=303)
 
     return application
 

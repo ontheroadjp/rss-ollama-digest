@@ -140,3 +140,77 @@ def test_api_articles_excludes_skipped_entries(api):
     assert payload['total'] == 1
     assert [item['title'] for item in payload['articles']] == ['表示記事']
     assert payload['articles'][0]['relevance_score'] == 80
+
+
+def test_api_articles_three_sort_modes_and_unscored(api):
+    client, path = api
+    rows = [
+        ('https://example.test/1', 'old_high', '要約', 'model', '2026-11-10T00:00:00Z', '2026-11-10T00:00:00Z', 95),
+        ('https://example.test/2', 'recent_high', '要約', 'model', '2026-11-13T00:00:00Z', '2026-11-13T00:00:00Z', 90),
+        ('https://example.test/3', 'newest_low', '要約', 'model', '2026-11-13T12:00:00Z', '2026-11-13T12:00:00Z', 30),
+        ('https://example.test/4', 'newest_unscored', '要約', 'model', '2026-11-13T18:00:00Z', '2026-11-13T18:00:00Z', None),
+        ('https://example.test/5', 'zero_score', '要約', 'model', '2026-11-12T00:00:00Z', '2026-11-12T00:00:00Z', 0),
+        ('https://example.test/6', 'invalid_pub_unscored', '要約', 'model', 'invalid date', '2026-11-09T00:00:00Z', None),
+        ('https://example.test/7', 'no_dates_unscored', '要約', 'model', 'invalid date', 'also invalid', None),
+    ]
+    with sqlite3.connect(path) as connection:
+        connection.executemany(
+            'INSERT INTO articles(url,title,summary,model,published_at,created_at,relevance_score) VALUES (?,?,?,?,?,?,?)',
+            rows,
+        )
+
+    default_payload = client.get('/api/articles').json()
+    newest_payload = client.get('/api/articles?sort=newest').json()
+    invalid_payload = client.get('/api/articles?sort=unknown').json()
+    expected_newest = [
+        'newest_unscored',
+        'newest_low',
+        'recent_high',
+        'zero_score',
+        'old_high',
+        'no_dates_unscored',
+        'invalid_pub_unscored',
+    ]
+    for payload in (default_payload, newest_payload, invalid_payload):
+        assert payload['sort'] == 'newest'
+        assert [item['title'] for item in payload['articles']] == expected_newest
+
+    score_payload = client.get('/api/articles?sort=score').json()
+    assert score_payload['sort'] == 'score'
+    assert [item['title'] for item in score_payload['articles']] == [
+        'old_high',
+        'recent_high',
+        'newest_low',
+        'zero_score',
+        'newest_unscored',
+        'no_dates_unscored',
+        'invalid_pub_unscored',
+    ]
+
+    combined_payload = client.get('/api/articles?sort=newest_score').json()
+    assert combined_payload['sort'] == 'newest_score'
+    assert [item['title'] for item in combined_payload['articles']] == [
+        'recent_high',
+        'newest_low',
+        'newest_unscored',
+        'zero_score',
+        'old_high',
+        'invalid_pub_unscored',
+        'no_dates_unscored',
+    ]
+
+
+def test_api_articles_all_unscored_legacy(api):
+    client, path = api
+    with sqlite3.connect(path) as connection:
+        connection.executemany(
+            'INSERT INTO articles(url,title,summary,model,published_at,created_at) VALUES (?,?,?,?,?,?)',
+            [
+                ('https://example.test/a', 'older', '要約', 'model', '2026-11-10T00:00:00Z', '2026-11-10T00:00:00Z'),
+                ('https://example.test/b', 'newer', '要約', 'model', '2026-11-12T00:00:00Z', '2026-11-12T00:00:00Z'),
+            ],
+        )
+    for mode in ('newest', 'score', 'newest_score'):
+        payload = client.get(f'/api/articles?sort={mode}').json()
+        assert payload['sort'] == mode
+        assert [item['title'] for item in payload['articles']] == ['newer', 'older']

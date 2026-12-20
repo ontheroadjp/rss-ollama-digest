@@ -10,7 +10,7 @@
 
 CLI（`python summarize.py`）は稼働中の API へ `POST /api/retrievals` を送信して取得を予約します。`-n` はフィードごとの設定を上書きし、`--ignore-history` は保存済み記事を再処理します（`summarize.py`）。
 
-Web（FastAPI + Jinja2）は閲覧画面 `/`、管理画面 `/admin`（基本設定・フィード設定・ログタブ、`/feeds` は `/admin` へリダイレクト）、および共通サービス層（`frontend/services.py`）を使う JSON API `/api/*` を提供します。進捗表示は `frontend/static/progress.js` が 3 秒ごとに `/api/retrievals/progress` を取得し、ワーカー停止時は接続不能を表示します。表示タイムゾーンの既定は `Asia/Tokyo` です。
+Web（FastAPI + Jinja2）は閲覧画面 `/`、管理画面 `/admin`（基本設定・フィード設定・ログタブ、`/feeds` は `/admin` へリダイレクト）、および共通サービス層（`frontend/services.py`）を使う JSON API `/api/*` を提供します。閲覧画面と `/api/articles` は `sort` パラメータによる 3 モード並び替え（`newest`・`score`・`newest_score`、既定 `newest`）と、採点済み記事のおすすめ度スコア表示に対応し、未採点記事（`relevance_score IS NULL`）も全モードで決定的に並び替えます。進捗表示は `frontend/static/progress.js` が 3 秒ごとに `/api/retrievals/progress` を取得し、ワーカー停止時は接続不能を表示します。表示タイムゾーンの既定は `Asia/Tokyo` です。
 
 ## 未確認
 
