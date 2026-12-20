@@ -102,3 +102,41 @@ def test_duplicate_executor_fails_before_recovery(tmp_path):
         assert first.available
     finally:
         first.stop()
+
+
+def test_api_interest_settings_and_profile_regeneration(api, monkeypatch):
+    client, path = api
+    defaults = client.get('/api/settings').json()
+    assert defaults['interest_filter_enabled'] == 'false'
+    assert defaults['interest_score_threshold'] == '50'
+    assert defaults['interest_profile'] == ''
+
+    assert client.put('/api/settings/interest', json={'enabled': True, 'threshold': 65, 'profile': 'Rust と AI'}).status_code == 200
+    updated = client.get('/api/settings').json()
+    assert updated['interest_filter_enabled'] == 'true'
+    assert updated['interest_score_threshold'] == '65'
+    assert updated['interest_profile'] == 'Rust と AI'
+    assert updated['interest_profile_updated_at']
+
+    # Validation failures do not mutate settings
+    assert client.put('/api/settings/interest', json={'enabled': True, 'threshold': 101}).status_code == 422
+    assert client.post('/api/settings/interest/profile/regenerate').status_code == 400
+
+    with sqlite3.connect(path) as connection:
+        connection.execute("INSERT INTO articles(url,title,summary,model,created_at,is_read) VALUES ('https://example.test/1','AI記事','要約','model','2026-01-01',2)")
+    monkeypatch.setattr(services.interest, 'generate_interest_profile', lambda snapshot, **kw: '生成されたプロファイル')
+    regen = client.post('/api/settings/interest/profile/regenerate')
+    assert regen.status_code == 200
+    assert regen.json()['profile'] == '生成されたプロファイル'
+    assert client.get('/api/settings').json()['interest_profile'] == '生成されたプロファイル'
+
+
+def test_api_articles_excludes_skipped_entries(api):
+    client, path = api
+    with sqlite3.connect(path) as connection:
+        connection.execute("INSERT INTO articles(url,title,summary,model,created_at,relevance_score,is_skipped) VALUES ('https://example.test/ok','表示記事','要約','model','2026-01-02',80,0)")
+        connection.execute("INSERT INTO articles(url,title,summary,model,created_at,relevance_score,is_skipped) VALUES ('https://example.test/skip','スキップ記事','','model','2026-01-03',20,1)")
+    payload = client.get('/api/articles').json()
+    assert payload['total'] == 1
+    assert [item['title'] for item in payload['articles']] == ['表示記事']
+    assert payload['articles'][0]['relevance_score'] == 80

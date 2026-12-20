@@ -7,14 +7,14 @@ HTML 画面と JSON API はどちらも `frontend/services.py` の共通サー�
 - `POST /articles/{article_id}/read`: `is_read`（1、2、3）を保存します。
 - `GET /admin`: 管理画面。`tab=basic`（既定）、`tab=feeds`（フィード設定と実行・進捗表示）、`tab=logs`（作業ログ一覧・区分フィルター）を表示します。
 - `GET /feeds`: `/admin` へリダイレクトします。
-- `POST /admin/settings/schedule`、`POST /admin/settings/timezone`: 自動取得スケジュール・表示タイムゾーンを保存します。
+- `POST /admin/settings/schedule`、`POST /admin/settings/timezone`、`POST /admin/settings/interest`、`POST /admin/settings/interest/regenerate`: 自動取得スケジュール・表示タイムゾーン・興味フィルタリング設定（ON/OFF・閾値・プロファイル手動編集）の保存および興味プロファイルの手動再生成を行います。
 - `POST /admin/feeds`、`POST /admin/feeds/{feed_id}/settings`、`POST /admin/feeds/{feed_id}/delete`: フィードの登録・設定更新・削除を行います。
 - `POST /admin/retrievals`、`POST /admin/retrievals/{run_id}/stop`: 手動取得の予約・中止要求を行います。
 
 ## JSON API
 - `GET /api/articles`、`PUT /api/articles/{article_id}/state`: 記事一覧の取得と記事状態の更新。
 - `GET /api/feeds`、`POST /api/feeds`、`PUT /api/feeds/{feed_id}`、`DELETE /api/feeds/{feed_id}`: フィードの CRUD。
-- `GET /api/settings`、`PUT /api/settings/schedule`、`PUT /api/settings/timezone`: 設定・DB容量の取得およびスケジュール・タイムゾーンの更新。
+- `GET /api/settings`、`PUT /api/settings/schedule`、`PUT /api/settings/timezone`、`PUT /api/settings/interest`、`POST /api/settings/interest/profile/regenerate`: 設定の取得およびスケジュール・タイムゾーン・興味フィルタリング設定の更新、興味プロファイルの手動再生成。
 - `GET /api/logs`: 共通作業ログ（`settings` / `manual` / `automatic`）の取得。
 - `POST /api/retrievals`、`POST /api/retrievals/{job_id}/stop`、`GET /api/retrievals/progress`: 取得ジョブの予約・中止要求、およびワーカーのインメモリ進捗と稼働状態の取得。
 

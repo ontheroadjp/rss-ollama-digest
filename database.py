@@ -21,6 +21,10 @@ def init_db(path: str | Path) -> sqlite3.Connection:
             conn.execute(f"ALTER TABLE articles ADD COLUMN {column} TEXT")
     if "is_read" not in article_columns:
         conn.execute("ALTER TABLE articles ADD COLUMN is_read INTEGER NOT NULL DEFAULT 0")
+    if "relevance_score" not in article_columns:
+        conn.execute("ALTER TABLE articles ADD COLUMN relevance_score INTEGER")
+    if "is_skipped" not in article_columns:
+        conn.execute("ALTER TABLE articles ADD COLUMN is_skipped INTEGER NOT NULL DEFAULT 0")
     conn.execute("CREATE TABLE IF NOT EXISTS tags (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE)")
     conn.execute("CREATE TABLE IF NOT EXISTS article_tags (article_id INTEGER NOT NULL REFERENCES articles(id) ON DELETE CASCADE, tag_id INTEGER NOT NULL REFERENCES tags(id), PRIMARY KEY (article_id, tag_id))")
     if "tags" in article_columns:

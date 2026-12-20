@@ -210,3 +210,141 @@ def test_stop_during_summary_leaves_article_for_next_run(tmp_path, monkeypatch):
     with sqlite3.connect(path) as connection:
         assert connection.execute('SELECT count(*) FROM articles').fetchone()[0] == 0
         assert connection.execute('SELECT status FROM retrieval_jobs').fetchone()[0] == 'stopped'
+
+
+def test_migration_adds_relevance_score_and_is_skipped_idempotently(tmp_path):
+    path = tmp_path / 'legacy.db'
+    with sqlite3.connect(path) as connection:
+        connection.execute('CREATE TABLE articles (id INTEGER PRIMARY KEY, url TEXT, title TEXT, summary TEXT, model TEXT, published_at TEXT, created_at TEXT)')
+        connection.execute("INSERT INTO articles VALUES (1, 'https://example.com/1', 'Old', 'Sum', 'model', NULL, '2026-01-01')")
+    with init_db(path) as connection:
+        columns = {row[1] for row in connection.execute('PRAGMA table_info(articles)')}
+        assert 'relevance_score' in columns
+        assert 'is_skipped' in columns
+        assert connection.execute('SELECT relevance_score, is_skipped FROM articles WHERE id = 1').fetchone() == (None, 0)
+    with init_db(path) as connection:
+        assert connection.execute('SELECT relevance_score, is_skipped FROM articles WHERE id = 1').fetchone() == (None, 0)
+
+
+def _seed_feedback(path, count):
+    with init_db(path) as connection:
+        for i in range(1, count + 1):
+            status = 2 if i % 3 == 1 else 3 if i % 3 == 2 else 1
+            connection.execute(
+                "INSERT INTO articles(url, title, summary, model, created_at, is_read) VALUES (?, ?, ?, 'model', ?, ?)",
+                (f'https://seed.test/{i}', f'Seed {i}', f'Summary {i}', f'2026-01-{i:02d}', status),
+            )
+
+
+def test_retrieval_skips_filtering_during_cold_start(tmp_path, monkeypatch):
+    path = tmp_path / 'articles.db'
+    _seed_feedback(path, 4)  # below MIN_FEEDBACK_FOR_FILTERING (5)
+    with init_db(path) as connection:
+        connection.execute("INSERT INTO feeds(url) VALUES ('https://example.com/rss')")
+        connection.execute("INSERT INTO settings(key, value) VALUES ('interest_filter_enabled', 'true')")
+        connection.execute("INSERT INTO settings(key, value) VALUES ('interest_score_threshold', '80')")
+        enqueue(connection)
+
+    monkeypatch.setattr(summarize.feedparser, 'parse', lambda url: SimpleNamespace(
+        feed={'title': 'Feed'},
+        entries=[{'link': 'https://example.com/new', 'title': 'New article', 'summary': 'snippet'}],
+        get=lambda key: False,
+    ))
+    monkeypatch.setattr(summarize.trafilatura, 'extract', lambda *args, **kwargs: 'x' * 201)
+    monkeypatch.setattr(summarize, 'summarize_text', lambda title, body: 'summarized')
+    monkeypatch.setattr(summarize, 'score_article', lambda *args, **kwargs: pytest.fail('should not score during cold start'))
+    process_next(path, Progress())
+
+    with sqlite3.connect(path) as connection:
+        row = connection.execute("SELECT summary, is_skipped, relevance_score FROM articles WHERE url = 'https://example.com/new'").fetchone()
+        assert row == ('summarized', 0, None)
+
+
+def test_retrieval_scores_skips_low_articles_and_does_not_reevaluate_on_next_run(tmp_path, monkeypatch):
+    path = tmp_path / 'articles.db'
+    _seed_feedback(path, 5)
+    with init_db(path) as connection:
+        connection.execute("INSERT INTO feeds(url) VALUES ('https://example.com/rss')")
+        connection.execute("INSERT INTO settings(key, value) VALUES ('interest_filter_enabled', 'true')")
+        connection.execute("INSERT INTO settings(key, value) VALUES ('interest_score_threshold', '60')")
+        enqueue(connection)
+
+    profile_calls = []
+    scored_titles = []
+    downloaded_urls = []
+    summarized_titles = []
+
+    monkeypatch.setattr(
+        summarize.interest,
+        'generate_interest_profile',
+        lambda snapshot, **kw: profile_calls.append(snapshot.total_count) or 'AI と Python に興味',
+    )
+
+    def fake_score(profile, title, rss_summary=''):
+        scored_titles.append((profile, title, rss_summary))
+        return 85 if 'High' in title else 25
+
+    def fake_get(url, **kw):
+        if url != 'https://example.com/rss':
+            downloaded_urls.append(url)
+        return SimpleNamespace(content=url, text='html', raise_for_status=lambda: None)
+
+    monkeypatch.setattr(summarize, 'score_article', fake_score)
+    monkeypatch.setattr(summarize.requests, 'get', fake_get)
+    monkeypatch.setattr(summarize.feedparser, 'parse', lambda url: SimpleNamespace(
+        feed={'title': 'Feed'},
+        entries=[
+            {'link': 'https://example.com/high', 'id': 'guid-high', 'title': 'High interest', 'summary': 'AI topic'},
+            {'link': 'https://example.com/low', 'id': 'guid-low', 'title': 'Low interest', 'summary': 'Unrelated'},
+        ],
+        get=lambda key: False,
+    ))
+    monkeypatch.setattr(summarize.trafilatura, 'extract', lambda *args, **kwargs: 'x' * 201)
+    monkeypatch.setattr(summarize, 'summarize_text', lambda title, body: summarized_titles.append(title) or 'summary')
+
+    process_next(path, Progress())
+
+    assert profile_calls == [5]
+    assert len(scored_titles) == 2
+    assert downloaded_urls == ['https://example.com/high']
+    assert summarized_titles == ['High interest']
+
+    with sqlite3.connect(path) as connection:
+        high_row = connection.execute(
+            "SELECT summary, is_skipped, relevance_score FROM articles WHERE url = 'https://example.com/high'"
+        ).fetchone()
+        low_row = connection.execute(
+            "SELECT summary, is_skipped, relevance_score, body FROM articles WHERE url = 'https://example.com/low'"
+        ).fetchone()
+        assert high_row == ('summary', 0, 85)
+        assert low_row == ('', 1, 25, None)
+        assert summarize.is_already_processed(connection, 'https://example.com/low-moved', 'https://example.com/rss', 'guid-low')
+
+        # Second run with no new evaluations: neither profile refresh nor re-scoring of skipped/saved articles occurs
+        enqueue(connection)
+
+    process_next(path, Progress())
+    assert profile_calls == [5]
+    assert len(scored_titles) == 2
+
+
+def test_retrieval_continues_without_skipping_when_filtering_disabled(tmp_path, monkeypatch):
+    path = tmp_path / 'articles.db'
+    _seed_feedback(path, 5)
+    with init_db(path) as connection:
+        connection.execute("INSERT INTO feeds(url) VALUES ('https://example.com/rss')")
+        connection.execute("INSERT INTO settings(key, value) VALUES ('interest_filter_enabled', 'false')")
+        enqueue(connection)
+
+    monkeypatch.setattr(summarize.feedparser, 'parse', lambda url: SimpleNamespace(
+        feed={'title': 'Feed'},
+        entries=[{'link': 'https://example.com/a', 'title': 'Article A'}],
+        get=lambda key: False,
+    ))
+    monkeypatch.setattr(summarize.trafilatura, 'extract', lambda *args, **kwargs: 'x' * 201)
+    monkeypatch.setattr(summarize, 'summarize_text', lambda title, body: 'summary')
+    monkeypatch.setattr(summarize, 'score_article', lambda *args, **kwargs: pytest.fail('should not score when disabled'))
+
+    process_next(path, Progress())
+    with sqlite3.connect(path) as connection:
+        assert connection.execute("SELECT summary, is_skipped FROM articles WHERE url = 'https://example.com/a'").fetchone() == ('summary', 0)

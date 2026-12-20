@@ -40,6 +40,12 @@ class TimezoneInput(BaseModel):
     timezone: str
 
 
+class InterestSettingsInput(BaseModel):
+    enabled: bool
+    threshold: int = Field(default=50, ge=0, le=100)
+    profile: str | None = None
+
+
 class ReadInput(BaseModel):
     is_read: Literal[0, 1, 2, 3]
 
@@ -136,6 +142,15 @@ def create_app(path: Path | None = None, *, run_executor: bool = True) -> FastAP
         services.update_timezone(database, value.model_dump())
         return {'ok': True}
 
+    @application.put('/api/settings/interest')
+    def interest_settings(value: InterestSettingsInput):
+        services.update_interest_settings(database, value.model_dump())
+        return {'ok': True}
+
+    @application.post('/api/settings/interest/profile/regenerate')
+    def interest_profile_regenerate():
+        return services.regenerate_interest_profile(database)
+
     @application.get('/api/logs')
     def logs(category: str = '', page: int = 1):
         return services.list_logs(database, category, page)
@@ -177,6 +192,22 @@ def create_app(path: Path | None = None, *, run_executor: bool = True) -> FastAP
     def timezone_form(timezone: str = Form('')):
         try:
             services.update_timezone(database, {'timezone': timezone})
+        except services.ServiceError as exc:
+            return destination('basic', str(exc))
+        return destination('basic')
+
+    @application.post('/admin/settings/interest', name='update_interest_settings', include_in_schema=False)
+    def interest_settings_form(enabled: str = Form('false'), threshold: str = Form('50'), profile: str | None = Form(None)):
+        try:
+            services.update_interest_settings(database, {'enabled': enabled, 'threshold': threshold, 'profile': profile})
+        except services.ServiceError as exc:
+            return destination('basic', str(exc))
+        return destination('basic')
+
+    @application.post('/admin/settings/interest/regenerate', name='regenerate_interest_profile', include_in_schema=False)
+    def interest_profile_regenerate_form():
+        try:
+            services.regenerate_interest_profile(database)
         except services.ServiceError as exc:
             return destination('basic', str(exc))
         return destination('basic')

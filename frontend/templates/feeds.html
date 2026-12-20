@@ -33,6 +33,20 @@
     <select id="timezone" name="timezone">{% for zone in timezones %}<option value="{{ zone }}" {% if zone == selected_timezone %}selected{% endif %}>{{ zone }}</option>{% endfor %}</select>
     <button type="submit">保存</button>
   </form>
+  <h3>興味フィルタリング設定</h3>
+  <p>評価済み記事数: {{ interest_feedback_count }} 件（自動フィルタリングには {{ interest_min_feedback }} 件以上が必要）</p>
+  <p>プロファイル最終更新: {{ interest_profile_updated_at or '未生成' }}</p>
+  <form action="{{ url_for('update_interest_settings') }}" method="post" class="interest-settings">
+    <label class="interest-toggle"><input type="checkbox" name="enabled" value="true" {% if settings.get('interest_filter_enabled') == 'true' %}checked{% endif %}> 興味フィルタリングを有効にする</label>
+    <label for="interest-threshold">スキップ閾値（0〜100）</label>
+    <input id="interest-threshold" name="threshold" type="number" min="0" max="100" value="{{ settings.get('interest_score_threshold', '50') }}">
+    <label for="interest-profile">興味プロファイル</label>
+    <textarea id="interest-profile" name="profile" rows="6" placeholder="評価済み記事から自動生成、または手動入力">{{ settings.get('interest_profile', '') }}</textarea>
+    <div><button type="submit">保存</button></div>
+  </form>
+  <form action="{{ url_for('regenerate_interest_profile') }}" method="post" class="interest-regenerate">
+    <button type="submit">興味プロファイルを再生成</button>
+  </form>
   {% elif tab == 'logs' %}
   <h2>ログ</h2>
   <form method="get"><input type="hidden" name="tab" value="logs">
@@ -46,6 +60,7 @@
     {% if entry.duration is not none %}<p>処理時間: {{ '%.1f'|format(entry.duration / 1000) }} 秒{% if entry.details.get('legacy') %}（過去の時刻から算出）{% endif %}</p>{% elif entry.event in ('completed','failed','stopped','interrupted') %}<p>処理時間: 未計測</p>{% endif %}
     {% if entry.details.get('fetched') is not none %}<span>フィードから取得: {{ entry.details.fetched }} 件</span>{% endif %}
     {% if entry.details.get('saved') is not none %}<span>要約: {{ entry.details.saved }} 件</span>{% endif %}
+    {% if entry.details.get('skipped') %}<span>スキップ: {{ entry.details.skipped }} 件</span>{% endif %}
     <details><summary>詳細</summary><p>操作 ID: {{ entry.operation }}</p>{% if entry.details.get('before') is not none %}<p>変更前:</p><ul>{% for key, value in entry.details.before.items() %}<li>{{ key }}: {{ value }}</li>{% else %}<li>なし</li>{% endfor %}</ul><p>変更後:</p><ul>{% for key, value in entry.details.after.items() %}<li>{{ key }}: {{ value }}</li>{% else %}<li>なし</li>{% endfor %}</ul>{% endif %}
     {% for error in entry.details.get('errors', []) %}<p>{{ error }}</p>{% endfor %}</details>
   </article>{% else %}<p>ログはまだありません。</p>{% endfor %}

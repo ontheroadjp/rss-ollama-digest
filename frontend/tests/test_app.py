@@ -302,3 +302,48 @@ def test_noop_settings_are_not_logged(client):
     client.post('/admin/settings/timezone', data={'timezone': 'UTC'})
     with sqlite3.connect(browser.DB_PATH) as connection:
         assert connection.execute('SELECT COUNT(*) FROM activity_logs').fetchone()[0] == 1
+
+
+def test_admin_interest_settings_ui_and_regeneration(client, monkeypatch):
+    page = client.get('/admin?tab=basic').text
+    assert '興味フィルタリング設定' in page
+    assert '興味プロファイルを再生成' in page
+
+    updated = client.post(
+        '/admin/settings/interest',
+        data={'enabled': 'true', 'threshold': '70', 'profile': '手動編集プロファイル'},
+        follow_redirects=True,
+    ).text
+    assert '手動編集プロファイル' in updated
+    assert 'value="70"' in updated
+
+    # Unchecked checkbox submits without 'enabled' -> disables filtering
+    disabled = client.post(
+        '/admin/settings/interest',
+        data={'threshold': '70', 'profile': '手動編集プロファイル'},
+        follow_redirects=True,
+    ).text
+    assert 'name="enabled" value="true" checked' not in disabled
+
+    # Invalid threshold redirects with error message
+    err_page = client.post(
+        '/admin/settings/interest',
+        data={'enabled': 'true', 'threshold': '150'},
+        follow_redirects=True,
+    ).text
+    assert '0〜100' in err_page
+
+    # Regeneration with evaluated article succeeds
+    with sqlite3.connect(browser.DB_PATH) as connection:
+        connection.execute('UPDATE articles SET is_read = 2 WHERE id = 1')
+    monkeypatch.setattr(services.interest, 'generate_interest_profile', lambda snapshot, **kw: '再生成プロファイル')
+    regen_page = client.post('/admin/settings/interest/regenerate', follow_redirects=True).text
+    assert '再生成プロファイル' in regen_page
+
+
+def test_reader_excludes_skipped_articles(client):
+    with sqlite3.connect(browser.DB_PATH) as connection:
+        connection.execute("UPDATE articles SET is_skipped = 1 WHERE id = 22")
+    page = client.get('/?q=100%25').text
+    assert '21 件の記事' in page
+    assert '記事 22' not in page
