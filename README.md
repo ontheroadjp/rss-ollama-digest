@@ -7,6 +7,7 @@ RSS の記事本文を取得し、Ollama で日本語に要約して SQLite に�
 - フィードの登録・検証・タイトル変更・削除と、フィードごとの取得数設定（`frontend/app.py:43-107`）。
 - 登録済みフィードの記事取得と要約、本文・最大3件のタグの保存、Web からの実行・中止と進捗表示（`summarize.py:264-337`、`frontend/templates/feeds.html:45-75`）。
 - 記事一覧のインクリメンタル検索、フィード・タグ・状態別の絞り込み、3 モード並び替え（新着順・おすすめ順・新着＋おすすめ順）、おすすめ度スコア表示とページ送り。記事は未読・興味なし・興味あり・読んだの状態を保存（`frontend/app.py`、`frontend/services.py`、`frontend/templates/index.html`）。
+- スキップ済み記事専用ページ（`/skipped`）でフィルタリングによりスキップされた記事をスコア・元リンク付きで確認でき、「興味なし」「既読」の評価記録（興味プロファイルへ反映）および「興味あり」によるオンデマンド本文取得・要約・タグ生成と通常一覧への昇格に対応（`frontend/app.py`、`frontend/services.py`、`frontend/templates/skipped.html`、`summarize.py`）。
 - 任意の webhook 通知（`summarize.py:175-182`）。
 - 管理画面の基本設定で表示タイムゾーン、RSS の自動取得（時間間隔または毎日の定時刻）、および興味フィルタリング（有効/無効・スキップ閾値 0〜100・評価履歴に基づく興味プロファイルの閲覧/編集/手動再生成）を設定でき、最終・次回時刻とDBファイル容量を確認できます。独立した「ログ」タブで設定変更・手動取得・自動取得の記録と処理時間を確認できます。タイムゾーンの既定は日本時間です（`frontend/app.py`、`frontend/services.py`、`interest.py`）。
 
@@ -43,6 +44,6 @@ FastAPIの起動時に専用の取得スレッドを開始し、終了時に停�
 
 ## Web画面とAPI
 
-閲覧画面Aは `/`、収集・管理画面Bは `/admin` です。`/feeds` は管理画面へリダイレクトします。画面はJinjaテンプレートで描画し、Reactなどは使用しません。HTMLとJSON APIは同じサービス層を利用し、API自身へのHTTP呼び出しは行いません。
+閲覧画面Aは `/`、スキップ済み記事画面は `/skipped`、収集・管理画面Bは `/admin` です。`/feeds` は管理画面へリダイレクトします。画面はJinjaテンプレートで描画し、Reactなどは使用しません。HTMLとJSON APIは同じサービス層を利用し、API自身へのHTTP呼び出しは行いません。
 
-JSON APIは `/api/articles`、`/api/articles/{id}/state`、`/api/feeds`、`/api/settings`、`/api/settings/schedule`、`/api/settings/timezone`、`/api/settings/interest`、`/api/settings/interest/profile/regenerate`、`/api/retrievals`、`/api/retrievals/{id}/stop`、`/api/retrievals/progress`、`/api/logs` に分離しています。メソッドと入力形式は `/docs` のOpenAPI画面で確認できます。API・画面とも認証はないため、信頼できるネットワーク内で使用してください。取得処理の並列化や別プロセス化は現在の構成には含めません。
+JSON APIは `/api/articles`、`/api/articles/{id}/state`、`/api/skipped-articles`、`/api/skipped-articles/{id}/state`、`/api/feeds`、`/api/settings`、`/api/settings/schedule`、`/api/settings/timezone`、`/api/settings/interest`、`/api/settings/interest/profile/regenerate`、`/api/retrievals`、`/api/retrievals/{id}/stop`、`/api/retrievals/progress`、`/api/logs` に分離しています。メソッドと入力形式は `/docs` のOpenAPI画面で確認できます。API・画面とも認証はないため、信頼できるネットワーク内で使用してください。取得処理の並列化や別プロセス化は現在の構成には含めません。
