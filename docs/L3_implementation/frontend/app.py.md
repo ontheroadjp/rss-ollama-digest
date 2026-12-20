@@ -4,3 +4,15 @@ FastAPI アプリケーションの生成とルート定義を行う。`lifespan
 
 - `GET /api/articles` は `sort` クエリパラメータ（デフォルト `newest`）を受け取って `services.articles()` へ渡し、`GET /` の 503 フォールバックコンテキストにも `sort` を含める。`POST /articles/{article_id}/read` はフォームの `sort` を正規化してリダイレクト先クエリへ引き継ぐ（`frontend/app.py:86-106, 249-256`）。
 - 興味フィルタリング設定およびプロファイル再生成用に JSON API（`PUT /api/settings/interest`、`POST /api/settings/interest/profile/regenerate`）と管理画面フォームアダプタ（`POST /admin/settings/interest`、`POST /admin/settings/interest/regenerate`）を提供する（`frontend/app.py:43-46, 145-152, 199-213`）。
+
+## 変更履歴（git log より自動生成）
+
+- 7b9a588 feat(#17): add three-mode article sorting and score display
+- 15918c7 feat(#16): add LLM interest profile generation and pre-summarization article scoring (#20)
+- cf1cbfa feat(#14): separate retrieval control, activity logs and live progress (#19)
+- 158696b feat(#12): schedule automatic RSS retrieval (#13)
+- 5bbfdc1 feat(#10): add article status and normalized tags (#11)
+- 898b50e feat(#8): store article content and improve run controls (#9)
+- ce0a691 feat(#6): add timezone settings to administration (#7)
+- ace5b15 feat(#4): manage RSS feeds and run summaries from the web (#5)
+- 833173f feat(#2): add Docker-based article browser (#3)
