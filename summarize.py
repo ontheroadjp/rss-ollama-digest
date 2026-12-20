@@ -20,6 +20,7 @@ import interest
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434/api/generate")
 MODEL_NAME = "qwen3.5:4b"
 MAX_TEXT_CHARS = 4000  # Balanced length for fast CPU prefill on T480s
+MIN_ARTICLE_TEXT_CHARS = 200
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.environ.get("DATABASE_PATH", os.path.join(BASE_DIR, "summaries.db"))
@@ -198,6 +199,28 @@ def summarize_text(title, text):
     return ''.join(full_response).strip()
 
 
+def fetch_and_summarize_article(url: str, title: str) -> dict[str, object]:
+    """Download an article page, extract main text, and generate its summary and tags."""
+    response = requests.get(url, timeout=(5, 30))
+    response.raise_for_status()
+    downloaded = response.text
+    if not downloaded:
+        raise ValueError("記事ページを取得できませんでした。")
+    body_text = trafilatura.extract(
+        downloaded, include_comments=False, include_tables=True
+    )
+    if not body_text or len(body_text) < MIN_ARTICLE_TEXT_CHARS:
+        raise ValueError("記事本文を抽出できませんでした。")
+    summary = summarize_text(title, body_text)
+    tags = generate_tags(title, summary)
+    return {
+        "body": body_text,
+        "summary": summary,
+        "tags": tags,
+        "model": MODEL_NAME,
+    }
+
+
 def send_notification(message):
     if not WEBHOOK_URL:
         return
@@ -348,7 +371,7 @@ def retrieve(path: Path, options: dict[str, object], progress: Callable[..., Non
             body_text = trafilatura.extract(
                 downloaded, include_comments=False, include_tables=True
             )
-            if not body_text or len(body_text) < 200:
+            if not body_text or len(body_text) < MIN_ARTICLE_TEXT_CHARS:
                 char_len = len(body_text) if body_text else 0
                 log(f"-> [SKIP] Text too short or extraction failed (Length: {char_len} chars).")
                 continue

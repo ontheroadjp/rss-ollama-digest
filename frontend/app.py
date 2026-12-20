@@ -50,6 +50,10 @@ class ReadInput(BaseModel):
     is_read: Literal[0, 1, 2, 3]
 
 
+class SkippedStateInput(BaseModel):
+    is_read: Literal[1, 2, 3]
+
+
 class RetrievalInput(BaseModel):
     limit: int | None = Field(default=None, ge=1)
     ignore_history: bool = False
@@ -92,6 +96,15 @@ def create_app(path: Path | None = None, *, run_executor: bool = True) -> FastAP
             return render(request, 'index.html', dict(error=True, query='', feed_id='', tag_id='', status='0',
                 sort=services.DEFAULT_SORT, tags=[], feeds=[], articles=[], page=1, total=0, page_size=20), 503)
 
+    @application.get('/skipped', name='skipped_articles', include_in_schema=False)
+    def skipped(request: Request):
+        try:
+            context = services.skipped_articles(database, dict(request.query_params))
+            return render(request, 'skipped.html', context)
+        except services.ServiceError:
+            return render(request, 'skipped.html', dict(error=True, error_message=None, feed_id='', status='0',
+                feeds=[], articles=[], page=1, total=0, page_size=services.PAGE_SIZE), 503)
+
     @application.get('/admin', name='feeds', include_in_schema=False)
     def admin(request: Request):
         return render(request, 'feeds.html', services.management(database, dict(request.query_params)))
@@ -108,6 +121,14 @@ def create_app(path: Path | None = None, *, run_executor: bool = True) -> FastAP
     def article_state(article_id: int, value: ReadInput):
         services.update_read_status(database, article_id, value.is_read)
         return {'ok': True}
+
+    @application.get('/api/skipped-articles')
+    def skipped_articles_api(feed: str = '', status: str = '0', page: int = 1):
+        return services.skipped_articles(database, dict(feed=feed, status=status, page=str(page)))
+
+    @application.put('/api/skipped-articles/{article_id}/state')
+    def skipped_article_state(article_id: int, value: SkippedStateInput):
+        return services.update_skipped_article_state(database, article_id, value.is_read)
 
     @application.get('/api/feeds')
     def feed_list():
@@ -254,6 +275,19 @@ def create_app(path: Path | None = None, *, run_executor: bool = True) -> FastAP
             raise services.ServiceError('有効な記事状態を指定してください。')
         services.update_read_status(database, article_id, int(is_read))
         return RedirectResponse('/?' + urlencode(dict(q=q, feed=feed, tag=tag, status=status, sort=services.normalize_sort(sort), page=page)), status_code=303)
+
+    @application.post('/skipped/{article_id}/state', name='update_skipped_article_state', include_in_schema=False)
+    def skipped_state_form(article_id: int, is_read: str = Form(''), feed: str = Form(''),
+                           status: str = Form('0'), page: str = Form('1')):
+        redirect_params: dict[str, str] = dict(feed=feed, status=status, page=page)
+        if is_read not in ('1', '2', '3'):
+            redirect_params['error'] = '有効な記事状態を指定してください。'
+            return RedirectResponse('/skipped?' + urlencode(redirect_params), status_code=303)
+        try:
+            services.update_skipped_article_state(database, article_id, int(is_read))
+        except services.ServiceError as exc:
+            redirect_params['error'] = str(exc)
+        return RedirectResponse('/skipped?' + urlencode(redirect_params), status_code=303)
 
     return application
 
