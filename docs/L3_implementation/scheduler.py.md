@@ -1,3 +1,3 @@
 # scheduler.py
 
-SQLite の設定を定期的に確認し、期限到来時に自動実行を予約して summarize.py を起動する。設定変更と実行予約は SQLite のトランザクションで直列化し、既存実行中は予約を待つ。間隔は前回の自動予約時、定時刻は設定タイムゾーンを基準にする（scheduler.py）。
+次回自動取得時刻の計算（`next_occurrence`）と、期限到来時に `jobs.enqueue` で自動取得ジョブを予約する `check_schedule` を提供する。ワーカーのループから呼び出され、設定変更と実行予約は SQLite のトランザクションで直列化する（`scheduler.py`）。

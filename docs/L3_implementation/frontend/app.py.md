@@ -1,3 +1,3 @@
 # frontend/app.py
 
-Flask は記事一覧、フィード管理、タイムゾーンと自動取得設定、実行制御を提供する。基本設定を初期表示し、正常完了時刻、次回予定と自動実行・設定変更の履歴を表示する（frontend/app.py）。
+FastAPI アプリケーションの生成とルート定義を行う。`lifespan` で `RetrievalExecutor` の起動・停止を管理し、HTML 画面（`/`、`/admin`、`/feeds` リダイレクト）と JSON API（`/api/*`）を共通の `frontend/services.py` 経由で提供する（`frontend/app.py`）。

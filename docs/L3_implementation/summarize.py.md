@@ -1,3 +1,3 @@
 # summarize.py
 
-フィード記事の取得・要約と実行ログの記録を行う。Web またはスケジューラー経由の実行では開始・終了時刻、フィードから得た記事数、要約件数を runs に記録する（summarize.py）。
+フィード記事の取得・本文抽出・Ollama 要約・タグ生成と保存を行う `retrieve()` 関数（進捗コールバック・キャンセル対応）を提供する。CLI（`main`）は稼働中の Web API へ `POST /api/retrievals` を送信して取得を予約する（`summarize.py`）。
