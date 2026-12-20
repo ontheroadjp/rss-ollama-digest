@@ -1,0 +1,326 @@
+import logging
+import os
+import sqlite3
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+from pathlib import Path
+from urllib.parse import urlparse
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError, available_timezones
+
+import feedparser
+import requests
+
+from database import connect_db
+from activity import CATEGORIES, settings_changed
+from jobs import enqueue, request_stop
+import json
+from scheduler import next_occurrence
+
+PAGE_SIZE = 20
+MAX_FEED_BYTES = 5 * 1024 * 1024
+DEFAULT_TIMEZONE = 'Asia/Tokyo'
+
+
+class ServiceError(Exception):
+    def __init__(self, message: str, status_code: int = 400):
+        super().__init__(message)
+        self.status_code = status_code
+
+
+def page_number(values: dict[str, str]) -> int:
+    try:
+        return max(1, int(values.get('page', '1')))
+    except ValueError:
+        return 1
+
+def parse_timestamp(value: str) -> datetime:
+    try:
+        parsed = parsedate_to_datetime(value)
+    except (TypeError, ValueError, OverflowError):
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def display_timestamp(value: str | None, zone: ZoneInfo) -> str:
+    if not value:
+        return ""
+    try:
+        return parse_timestamp(value).astimezone(zone).strftime("%Y/%m/%d %H:%M:%S %Z")
+    except (TypeError, ValueError, OverflowError, OSError):
+        return value
+
+
+def configured_timezone(connection: sqlite3.Connection) -> str:
+    row = connection.execute("SELECT value FROM settings WHERE key = 'timezone'").fetchone()
+    return row[0] if row else DEFAULT_TIMEZONE
+
+
+def safe_url(value: str) -> str | None:
+    parsed = urlparse(value)
+    return value if parsed.scheme in ("http", "https") and parsed.netloc else None
+
+
+def publication_timestamp(value: str | None) -> float | None:
+    if not value:
+        return None
+    try:
+        return parse_timestamp(value).timestamp()
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
+
+
+def fetch_feed_title(url: str) -> str:
+    with requests.get(url, stream=True, timeout=(5, 15), headers={"User-Agent": "RSS Ollama Digest/1.0"}) as response:
+        response.raise_for_status()
+        data = bytearray()
+        for chunk in response.iter_content(chunk_size=65536):
+            data.extend(chunk)
+            if len(data) > MAX_FEED_BYTES:
+                raise ValueError("フィードのサイズが大きすぎます。")
+    feed = feedparser.parse(bytes(data))
+    if feed.bozo or not feed.version:
+        raise ValueError("有効な RSS または Atom フィードではありません。")
+    title = feed.feed.get("title", "").strip()
+    if not title:
+        raise ValueError("フィードにタイトルがありません。")
+    return title
+
+
+def list_feeds(path: Path) -> list[dict[str, object]]:
+    with connect_db(path) as connection:
+        rows = connection.execute('SELECT id,url,title,article_limit FROM feeds ORDER BY id').fetchall()
+    return [dict(zip(('id','url','title','article_limit'), row)) for row in rows]
+
+
+def get_settings(path: Path) -> dict[str, str]:
+    with connect_db(path) as connection:
+        values = dict(connection.execute('SELECT key,value FROM settings'))
+    return {'timezone': DEFAULT_TIMEZONE, 'schedule_mode': 'disabled', 'schedule_interval': '60', 'schedule_time': '09:00', **values}
+
+
+def list_logs(path: Path, category: str = '', page: int = 1) -> dict[str, object]:
+    if category and category not in CATEGORIES:
+        raise ServiceError('有効な区分を指定してください。')
+    page = max(1, page)
+    with connect_db(path) as connection:
+        rows = connection.execute("""SELECT id,occurred_at,operation_id,category,event,message,duration_ms,details
+            FROM activity_logs WHERE (?='' OR category=?) ORDER BY occurred_at DESC,id DESC LIMIT ? OFFSET ?""",
+            (category, category, PAGE_SIZE+1, (page-1)*PAGE_SIZE)).fetchall()
+    items = [dict(zip(('id','occurred_at','operation_id','category','event','message','duration_ms','details'), row)) for row in rows[:PAGE_SIZE]]
+    for item in items:
+        item['details'] = json.loads(item['details'])
+    return {'items': items, 'page': page, 'has_next': len(rows)>PAGE_SIZE}
+
+
+def management(path: Path, params: dict[str, str]) -> dict[str, object]:
+    settings = get_settings(path)
+    zone = ZoneInfo(settings['timezone'])
+    tab = params.get('tab', 'basic')
+    if tab not in ('basic', 'feeds', 'logs'):
+        tab = 'basic'
+    category = params.get('category', '')
+    category = category if category in CATEGORIES else ''
+    logs = list_logs(path, category, page_number(params)) if tab == 'logs' else {'items': [], 'page': 1, 'has_next': False}
+    history = [{**item, 'time': display_timestamp(item['occurred_at'], zone), 'category': CATEGORIES[item['category']],
+                'duration': item['duration_ms'], 'operation': item['operation_id']} for item in logs['items']]
+    with connect_db(path) as connection:
+        last_run = connection.execute("SELECT MAX(occurred_at) FROM activity_logs WHERE event='completed' AND category IN ('manual','automatic')").fetchone()[0]
+    job = latest_job(path)
+    run = (job['id'], job['status'], '', job['origin']) if job else None
+    return dict(feeds=[tuple(feed.values()) for feed in list_feeds(path)], run=run, error=params.get('error'), tab=tab,
+        selected_timezone=settings['timezone'], timezones=sorted(available_timezones()), database_mb=path.stat().st_size/1_000_000,
+        settings=settings, last_updated=display_timestamp(last_run, zone),
+        next_update=display_timestamp(settings.get('schedule_next'), zone) if settings['schedule_mode'] != 'disabled' else None,
+        history=history, categories=CATEGORIES, category=category, page=logs['page'], has_next=logs['has_next'])
+
+
+def update_schedule(path: Path, form: dict[str, str]) -> None:
+    mode = form.get("mode", "")
+    interval = form.get("interval", "").strip()
+    daily_time = form.get("daily_time", "").strip()
+    if mode not in ("disabled", "interval", "daily") or (mode == "interval" and (not interval.isascii() or not interval.isdecimal() or len(interval) > 5 or not 1 <= int(interval) <= 10080)):
+        raise ServiceError("取得間隔は 1〜10080 分で指定してください。")
+    try:
+        if mode == "daily":
+            datetime.strptime(daily_time, "%H:%M")
+            if len(daily_time) != 5:
+                raise ValueError("Invalid time")
+    except ValueError:
+        raise ServiceError("有効な定時刻を指定してください。")
+    with connect_db(path) as connection:
+        connection.execute('BEGIN IMMEDIATE')
+        zone = configured_timezone(connection)
+        old = dict(connection.execute('SELECT key,value FROM settings'))
+        before = {'schedule_mode': old.get('schedule_mode', 'disabled'), 'schedule_interval': old.get('schedule_interval', '60'), 'schedule_time': old.get('schedule_time', '09:00')}
+        values = {"schedule_mode": mode, "schedule_interval": interval if mode == "interval" else "60", "schedule_time": daily_time if mode == "daily" else "09:00"}
+        if before == values:
+            return
+        after = dict(values)
+        if mode != "disabled":
+            values["schedule_next"] = next_occurrence(mode, values["schedule_interval"], values["schedule_time"], zone, datetime.now(timezone.utc)).isoformat()
+        connection.executemany("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", values.items())
+        if mode == "disabled":
+            message = "自動取得が無効に設定されました。"
+        elif mode == "interval":
+            message = f"自動取得が {interval} 分間隔に設定されました。"
+        else:
+            message = f"自動取得が毎日 {daily_time}（{zone}）に設定されました。"
+        settings_changed(connection, message, before, after)
+    return
+
+
+def update_timezone(path: Path, form: dict[str, str]) -> None:
+    selected_timezone = form.get("timezone", "")
+    try:
+        ZoneInfo(selected_timezone)
+    except (ZoneInfoNotFoundError, ValueError):
+        raise ServiceError("有効なタイムゾーンを選択してください。")
+    with connect_db(path) as connection:
+        connection.execute('BEGIN IMMEDIATE')
+        before = {'timezone': configured_timezone(connection)}
+        settings_changed(connection, f'タイムゾーンを {selected_timezone} に変更しました。', before, {'timezone': selected_timezone})
+        connection.execute("INSERT INTO settings (key, value) VALUES ('timezone', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", (selected_timezone,))
+        settings = dict(connection.execute("SELECT key, value FROM settings"))
+        if settings.get("schedule_mode") == "daily":
+            next_run = next_occurrence("daily", "60", settings.get("schedule_time", "09:00"), selected_timezone, datetime.now(timezone.utc))
+            connection.execute("UPDATE settings SET value = ? WHERE key = 'schedule_next'", (next_run.isoformat(),))
+    return
+
+
+def add_feed(path: Path, form: dict[str, str]) -> None:
+    url = form.get("url", "").strip()
+    if not safe_url(url):
+        raise ServiceError("HTTP または HTTPS の URL を入力してください。")
+    with connect_db(path) as connection:
+        if connection.execute("SELECT 1 FROM feeds WHERE url = ?", (url,)).fetchone():
+            raise ServiceError("この URL は登録済みです。")
+    try:
+        title = fetch_feed_title(url)
+    except (requests.RequestException, ValueError) as exc:
+        logging.warning("Failed to retrieve RSS feed %s: %s", url, exc)
+        raise ServiceError("フィードを取得または解析できません。URL とフィードを確認してください。")
+    try:
+        with connect_db(path) as connection:
+            connection.execute("INSERT INTO feeds (url, title) VALUES (?, ?)", (url, title))
+            settings_changed(connection, "フィードを登録しました。", {}, {"url": url, "title": title})
+    except sqlite3.IntegrityError:
+        raise ServiceError("この URL は登録済みです。")
+    return
+
+
+def delete_feed(path: Path, feed_id: int) -> None:
+    with connect_db(path) as connection:
+        connection.execute('BEGIN IMMEDIATE')
+        row = connection.execute('SELECT url,title,article_limit FROM feeds WHERE id=?', (feed_id,)).fetchone()
+        if not row:
+            raise ServiceError('フィードがありません。', 404)
+        if row:
+            settings_changed(connection, 'フィードを削除しました。', dict(zip(('url','title','article_limit'), row)), {})
+            connection.execute("DELETE FROM feeds WHERE id = ?", (feed_id,))
+    return
+
+
+def update_feed(path: Path, feed_id: int, form: dict[str, str]) -> None:
+    title = form.get("title", "").strip()
+    raw_limit = form.get("article_limit", "").strip()
+    if raw_limit and (not raw_limit.isascii() or not raw_limit.isdecimal() or not 1 <= int(raw_limit) <= 2147483647):
+        raise ServiceError("取得数には 1 以上の整数を入力してください。")
+    limit = int(raw_limit) if raw_limit else None
+    with connect_db(path) as connection:
+        connection.execute('BEGIN IMMEDIATE')
+        row = connection.execute('SELECT url,title,article_limit FROM feeds WHERE id=?', (feed_id,)).fetchone()
+        if not row:
+            raise ServiceError('フィードがありません。', 404)
+        if row:
+            settings_changed(connection, 'フィード設定を変更しました。', dict(zip(('url','title','article_limit'), row)), {'url': row[0], 'title': title, 'article_limit': limit})
+            connection.execute("UPDATE feeds SET title = ?, article_limit = ? WHERE id = ?", (title, limit, feed_id))
+    return
+
+
+def articles(path: Path, params: dict[str, str]) -> dict[str, object]:
+    query = params.get("q", "").strip()
+    feed_id = params.get("feed", "").strip()
+    tag_id = params.get("tag", "").strip()
+    status = params.get("status", "0")
+    if status not in ("all", "0", "1", "2", "3"):
+        status = "0"
+    page = page_number(params)
+    pattern = f"%{query.replace('!', '!!').replace('%', '!%').replace('_', '!_')}%"
+    try:
+        if not path.exists():
+            raise sqlite3.OperationalError("Database does not exist")
+        uri = f"{path.resolve().as_uri()}?mode=ro"
+        with sqlite3.connect(uri, uri=True) as connection:
+            connection.row_factory = sqlite3.Row
+            connection.create_function("publication_timestamp", 1, publication_timestamp, deterministic=True)
+            zone = ZoneInfo(configured_timezone(connection))
+            available_feeds = connection.execute("SELECT id, url, title FROM feeds ORDER BY id").fetchall()
+            condition = "(a.title LIKE ? ESCAPE '!' OR a.summary LIKE ? ESCAPE '!')"
+            params: list[str | int] = [pattern, pattern]
+            if feed_id:
+                condition += " AND a.feed_url = (SELECT url FROM feeds WHERE CAST(id AS TEXT) = ?)"
+                params.append(feed_id)
+            if status != "all":
+                condition += " AND a.is_read = ?"
+                params.append(int(status))
+            tags = connection.execute(
+                f"""SELECT t.id, t.name, COUNT(*) AS count FROM tags t
+                    JOIN article_tags at ON at.tag_id = t.id JOIN articles a ON a.id = at.article_id
+                    WHERE {condition} GROUP BY t.id ORDER BY count DESC, t.name COLLATE NOCASE, t.id""", params
+            ).fetchall()
+            if tag_id:
+                condition += " AND EXISTS (SELECT 1 FROM article_tags at WHERE at.article_id = a.id AND CAST(at.tag_id AS TEXT) = ?)"
+                params.append(tag_id)
+            total = connection.execute(
+                f"SELECT COUNT(*) FROM articles a WHERE {condition}", params
+            ).fetchone()[0]
+            rows = connection.execute(
+                f"""SELECT a.id, a.is_read, a.title, a.url, a.summary, a.model, a.published_at, a.created_at,
+                           COALESCE(NULLIF(f.title, ''), a.feed_title, a.feed_url) AS source_title
+                    FROM articles a LEFT JOIN feeds f ON f.url = a.feed_url
+                    WHERE {condition}
+                    ORDER BY publication_timestamp(a.published_at) DESC, a.created_at DESC, a.id DESC
+                    LIMIT ? OFFSET ?""",
+                [*params, PAGE_SIZE, (page - 1) * PAGE_SIZE],
+            ).fetchall()
+            article_tags = {}
+            for row in rows:
+                article_tags[row['id']] = connection.execute(
+                    "SELECT t.id, t.name FROM tags t JOIN article_tags at ON at.tag_id = t.id WHERE at.article_id = ? ORDER BY t.name", (row['id'],)
+                ).fetchall()
+    except sqlite3.Error:
+        logging.exception("Could not read article database")
+        raise ServiceError('データベースを読み込めません。', 503)
+
+    articles = [{**dict(row), "tags": [dict(tag) for tag in article_tags[row["id"]]], "safe_url": safe_url(row["url"]), "published_at": display_timestamp(row["published_at"], zone), "created_at": display_timestamp(row["created_at"], zone)} for row in rows]
+    return dict( error=False, query=query, feed_id=feed_id, tag_id=tag_id, status=status, tags=[dict(tag) for tag in tags], feeds=[dict(feed) for feed in available_feeds], articles=articles, page=page, total=total, page_size=PAGE_SIZE)
+
+
+def update_read_status(path: Path, article_id: int, status: int) -> None:
+    if status not in (0, 1, 2, 3):
+        raise ServiceError('有効な記事状態を指定してください。')
+    with connect_db(path) as connection:
+        cursor = connection.execute('UPDATE articles SET is_read=? WHERE id=?', (status, article_id))
+        if cursor.rowcount != 1:
+            raise ServiceError('記事がありません。', 404)
+
+
+def start_retrieval(path: Path, options: dict[str, object] | None = None) -> int:
+    try:
+        with connect_db(path) as connection:
+            return enqueue(connection, options=options)
+    except sqlite3.IntegrityError as exc:
+        raise ServiceError('既に実行中です。', 409) from exc
+
+
+def stop_retrieval(path: Path, job_id: int) -> None:
+    with connect_db(path) as connection:
+        if not connection.execute('SELECT 1 FROM retrieval_jobs WHERE id=?', (job_id,)).fetchone():
+            raise ServiceError('取得要求がありません。', 404)
+        request_stop(connection, job_id)
+
+
+def latest_job(path: Path) -> dict[str, object] | None:
+    with connect_db(path) as connection:
+        row = connection.execute('SELECT id,status,origin FROM retrieval_jobs ORDER BY id DESC LIMIT 1').fetchone()
+    return dict(zip(('id','status','origin'), row)) if row else None

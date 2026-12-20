@@ -4,13 +4,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>管理画面</title>
-  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', path='style.css') }}">
 </head>
 <body><main>
   <header><a class="header-link" href="{{ url_for('index') }}">記事一覧へ</a><p class="eyebrow">RSS OLLAMA DIGEST</p><h1>管理画面</h1><p>表示とフィードを管理します。</p></header>
   <nav class="settings-tabs" aria-label="管理画面の設定">
-    <a href="{{ url_for('feeds', tab='basic') }}" {% if tab == 'basic' %}aria-current="page"{% endif %}>基本設定</a>
-    <a href="{{ url_for('feeds', tab='feeds') }}" {% if tab == 'feeds' %}aria-current="page"{% endif %}>フィード設定</a>
+    <a href="{{ url_for('feeds').include_query_params(tab='basic') }}" {% if tab == 'basic' %}aria-current="page"{% endif %}>基本設定</a>
+    <a href="{{ url_for('feeds').include_query_params(tab='feeds') }}" {% if tab == 'feeds' %}aria-current="page"{% endif %}>フィード設定</a>
+    <a href="{{ url_for('feeds').include_query_params(tab='logs') }}" {% if tab == 'logs' %}aria-current="page"{% endif %}>ログ</a>
   </nav>
   {% if error %}<p class="message" role="alert">{{ error }}</p>{% endif %}
   {% if tab == 'basic' %}
@@ -26,26 +27,29 @@
     <label for="daily-time">取得時刻</label><input id="daily-time" name="daily_time" type="time" value="{{ settings.get('schedule_time', '09:00') }}">
     <button type="submit">保存</button>
   </form>
-  <h3>自動取得の履歴</h3>
-  {% for entry in history %}
-  <div class="message">
-    <time>{{ entry.time }}</time>
-    {% if entry.kind == 'event' %}<span>{{ entry.message }}</span>
-    {% else %}
-    <span>自動取得: {% if entry.status == 'queued' %}開始待ち{% elif entry.status == 'running' %}実行中{% elif entry.status == 'stopping' %}中止中{% elif entry.status == 'stopped' %}中止{% elif entry.status == 'completed' %}完了{% else %}エラー{% endif %}</span>
-    {% if entry.fetched is not none %}<span>フィードから取得: {{ entry.fetched }} 件</span>{% endif %}
-    {% if entry.count is not none %}<span>要約: {{ entry.count }} 件</span>{% endif %}
-    {% if entry.finished %}<span>終了: {{ entry.finished }}</span>{% endif %}
-    {% if entry.message %}<span>{{ entry.message }}</span>{% endif %}
-    {% endif %}
-  </div>
-  {% else %}<p>履歴はまだありません。</p>{% endfor %}
   <p>DB容量: {{ '%.2f'|format(database_mb) }} MB</p>
   <form action="{{ url_for('update_timezone') }}" method="post" class="timezone-settings">
     <label for="timezone">タイムゾーン</label>
     <select id="timezone" name="timezone">{% for zone in timezones %}<option value="{{ zone }}" {% if zone == selected_timezone %}selected{% endif %}>{{ zone }}</option>{% endfor %}</select>
     <button type="submit">保存</button>
   </form>
+  {% elif tab == 'logs' %}
+  <h2>ログ</h2>
+  <form method="get"><input type="hidden" name="tab" value="logs">
+    <label for="category">区分</label><select id="category" name="category"><option value="">すべて</option>
+    {% for value, label in categories.items() %}<option value="{{ value }}" {% if category == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select><button>絞り込む</button>
+  </form>
+  {% set events = {'accepted':'受付','started':'開始','completed':'完了','failed':'失敗','stopped':'中止','interrupted':'中断','stop_requested':'中止要求','changed':'変更','legacy':'旧履歴'} %}
+  {% for entry in history %}<article class="activity-entry">
+    <p><time>{{ entry.time }}</time> <strong>{{ entry.category }}</strong> · {{ events.get(entry.event, entry.event) }}</p>
+    <p>{{ entry.message }}</p>
+    {% if entry.duration is not none %}<p>処理時間: {{ '%.1f'|format(entry.duration / 1000) }} 秒{% if entry.details.get('legacy') %}（過去の時刻から算出）{% endif %}</p>{% elif entry.event in ('completed','failed','stopped','interrupted') %}<p>処理時間: 未計測</p>{% endif %}
+    {% if entry.details.get('fetched') is not none %}<span>フィードから取得: {{ entry.details.fetched }} 件</span>{% endif %}
+    {% if entry.details.get('saved') is not none %}<span>要約: {{ entry.details.saved }} 件</span>{% endif %}
+    <details><summary>詳細</summary><p>操作 ID: {{ entry.operation }}</p>{% if entry.details.get('before') is not none %}<p>変更前:</p><ul>{% for key, value in entry.details.before.items() %}<li>{{ key }}: {{ value }}</li>{% else %}<li>なし</li>{% endfor %}</ul><p>変更後:</p><ul>{% for key, value in entry.details.after.items() %}<li>{{ key }}: {{ value }}</li>{% else %}<li>なし</li>{% endfor %}</ul>{% endif %}
+    {% for error in entry.details.get('errors', []) %}<p>{{ error }}</p>{% endfor %}</details>
+  </article>{% else %}<p>ログはまだありません。</p>{% endfor %}
+  <nav aria-label="ログのページ送り">{% if page > 1 %}<a href="{{ url_for('feeds').include_query_params(tab='logs',category=category,page=page-1) }}">前へ</a>{% endif %} <span>{{ page }} ページ</span> {% if has_next %}<a href="{{ url_for('feeds').include_query_params(tab='logs',category=category,page=page+1) }}">次へ</a>{% endif %}</nav>
   {% else %}
   <h2>RSS フィードの登録</h2>
   <form action="{{ url_for('add_feed') }}" method="post">
@@ -68,54 +72,14 @@
   </div>
   {% else %}<p class="message">フィードは登録されていません。</p>{% endfor %}
   <h2>記事の取得と要約</h2>
-  {% set automatic_active = run and run[3] == 'automatic' and run[1] in ('queued', 'running', 'stopping') %}
-  <form id="run-form" action="{{ url_for('stop_run', run_id=run[0]) if run and run[1] in ('queued', 'running', 'stopping') and not automatic_active else url_for('start_run') }}" method="post"><button id="run-button" type="submit" {% if run and run[1] in ('queued', 'running', 'stopping') and not automatic_active %}class="stop-button"{% endif %} {% if automatic_active or (run and run[1] == 'stopping') %}disabled{% endif %}>{{ '自動取得中' if automatic_active else '中止中' if run and run[1] == 'stopping' else '中止' if run and run[1] in ('queued', 'running') else 'すぐに実行' }}</button></form>
-  {% if run %}<p id="run-status" role="status" data-active="{{ 'true' if run[1] in ('queued', 'running', 'stopping') else 'false' }}">{% if run[1] == 'queued' %}開始待ち{% elif run[1] == 'running' %}実行中{% elif run[1] == 'stopping' %}中止中{% elif run[1] == 'stopped' %}中止{% elif run[1] == 'completed' %}完了{% else %}エラー{% endif %} {{ run[2] }}</p>
-  <h3>実行ログ</h3><pre id="run-log" class="run-log">{% for (line,) in logs %}{{ line }}
-{% else %}ログはまだありません。{% endfor %}</pre>{% endif %}
-  <script>
-    const log = document.getElementById('run-log');
-    const status = document.getElementById('run-status');
-    const button = document.getElementById('run-button');
-    if (log && status) {
-      log.scrollTop = log.scrollHeight;
-      const refresh = async () => {
-        try {
-          const response = await fetch({{ url_for('feeds', tab='feeds')|tojson }}, { cache: 'no-store' });
-          if (!response.ok) throw new Error('Failed to load run status');
-          const page = new DOMParser().parseFromString(await response.text(), 'text/html');
-          const nextLog = page.getElementById('run-log');
-          const nextStatus = page.getElementById('run-status');
-          const nextForm = page.getElementById('run-form');
-          const nextButton = page.getElementById('run-button');
-          if (nextLog && nextStatus) {
-            log.textContent = nextLog.textContent;
-            log.scrollTop = log.scrollHeight;
-            status.textContent = nextStatus.textContent;
-            status.dataset.active = nextStatus.dataset.active;
-            document.getElementById('run-form').action = nextForm.action;
-            button.disabled = nextButton.disabled;
-            button.className = nextButton.className;
-            button.textContent = nextButton.textContent;
-          }
-        } catch (error) {
-          console.error('実行状況を更新できませんでした', error);
-        }
-        setTimeout(refresh, 5000);
-      };
-      setTimeout(refresh, 5000);
-    } else {
-      setInterval(async () => {
-        try {
-          const response = await fetch({{ url_for('feeds', tab='feeds')|tojson }}, { cache: 'no-store' });
-          if (!response.ok) return;
-          const page = new DOMParser().parseFromString(await response.text(), 'text/html');
-          if (page.getElementById('run-status')) window.location.reload();
-        } catch (error) {
-          console.error('実行状況を更新できませんでした', error);
-        }
-      }, 5000);
-    }
-  </script>
+  {% set active = run and run[1] in ('queued', 'running', 'stopping') %}
+  <form id="run-form" action="{{ url_for('stop_run',run_id=run[0]) if active else url_for('start_run') }}" method="post"><button id="run-button" {% if active %}class="stop-button"{% endif %} {% if run and run[1] == 'stopping' %}disabled{% endif %}>{{ '中止中' if run and run[1] == 'stopping' else '中止' if active else 'すぐに実行' }}</button></form>
+  <section id="retrieval-progress" data-endpoint="{{ url_for('retrieval_progress') }}" aria-live="polite">
+    <p id="run-status">{{ '開始待ち' if run and run[1] == 'queued' else '実行中' if active else '待機中' }}</p>
+    <p id="worker-status">進捗を確認しています。</p>
+    <progress id="progress-bar" hidden></progress><p id="progress-detail"></p>
+  </section>
+  <p><a href="{{ url_for('feeds').include_query_params(tab='logs') }}">取得結果をログで確認</a></p>
+  <script src="{{ url_for('static',path='progress.js') }}" defer></script>
   {% endif %}
 </main></body></html>
