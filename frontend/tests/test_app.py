@@ -389,3 +389,57 @@ def test_sort_selector_score_display_and_persistence(client):
     )
     assert redirect.status_code == 303
     assert 'sort=newest_score' in redirect.headers['location']
+
+
+def test_skipped_page_navigation_listing_and_form_actions(client, monkeypatch):
+    import summarize
+
+    assert 'スキップ済み記事' in client.get('/').text
+    assert 'スキップ済み記事' in client.get('/admin').text
+
+    with sqlite3.connect(browser.DB_PATH) as connection:
+        connection.execute("INSERT INTO feeds (url, title) VALUES ('https://example.test/rss', 'Tech Feed')")
+        connection.execute(
+            """UPDATE articles
+               SET is_skipped = 1, summary = '', relevance_score = 22, feed_url = 'https://example.test/rss', feed_title = 'Tech Feed'
+               WHERE id = 22"""
+        )
+        connection.execute(
+            """UPDATE articles
+               SET is_skipped = 1, summary = '', relevance_score = 18, url = 'javascript:alert(1)'
+               WHERE id = 21"""
+        )
+
+    page = client.get('/skipped').text
+    assert '2 件のスキップ済み記事' in page
+    assert '記事 22 ↗' in page
+    assert 'おすすめ度 22' in page
+    assert 'Tech Feed' in page
+    assert 'href="javascript:' not in page
+    assert '興味なし' in page and '既読' in page and '興味あり（要約する）' in page
+
+    # Form submission: mark id=21 as not interested (no summarization)
+    monkeypatch.setattr(summarize, 'fetch_and_summarize_article', lambda *args, **kwargs: pytest.fail('must not summarize'))
+    after_mark = client.post('/skipped/21/state', data={'is_read': '1', 'feed': '', 'status': '0', 'page': '1'}, follow_redirects=True).text
+    assert '1 件のスキップ済み記事' in after_mark
+    assert '記事 21' not in after_mark
+
+    # Form submission: promote id=22 as interested
+    monkeypatch.setattr(
+        summarize,
+        'fetch_and_summarize_article',
+        lambda url, title: {'body': '本文' * 120, 'summary': '救済された要約', 'tags': ['昇格'], 'model': 'qwen3.5:4b'},
+    )
+    after_promote = client.post('/skipped/22/state', data={'is_read': '2', 'feed': '', 'status': '0', 'page': '1'}, follow_redirects=True).text
+    assert '0 件のスキップ済み記事' in after_promote
+    reader_interested = client.get('/?status=2').text
+    assert '記事 22 ↗' in reader_interested
+    assert '救済された要約' in reader_interested
+
+
+def test_skipped_page_missing_database_returns_503(tmp_path, monkeypatch):
+    path = tmp_path / 'missing.db'
+    monkeypatch.setattr(browser, 'DB_PATH', path)
+    response = TestClient(browser.create_app(path, run_executor=False)).get('/skipped')
+    assert response.status_code == 503
+    assert not path.exists()

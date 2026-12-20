@@ -12,6 +12,7 @@ import requests
 
 from database import connect_db
 import interest
+import summarize
 from activity import CATEGORIES, settings_changed
 from jobs import enqueue, request_stop
 import json
@@ -23,6 +24,12 @@ DEFAULT_TIMEZONE = 'Asia/Tokyo'
 DEFAULT_SORT = 'newest'
 SORT_MODES = ('newest', 'score', 'newest_score')
 COMBINED_SORT_SCORE_HOURS = 0.5
+SKIPPED_STATUS_FILTERS = ('0', 'all', '1', '3')
+SKIPPED_FEEDBACK_STATUSES = (
+    interest.STATUS_NOT_INTERESTED,
+    interest.STATUS_INTERESTED,
+    interest.STATUS_READ,
+)
 
 
 class ServiceError(Exception):
@@ -449,6 +456,146 @@ def update_read_status(path: Path, article_id: int, status: int) -> None:
         cursor = connection.execute('UPDATE articles SET is_read=? WHERE id=?', (status, article_id))
         if cursor.rowcount != 1:
             raise ServiceError('記事がありません。', 404)
+
+
+def skipped_articles(path: Path, params: dict[str, str]) -> dict[str, object]:
+    feed_id = params.get("feed", "").strip()
+    status = params.get("status", "0")
+    if status not in SKIPPED_STATUS_FILTERS:
+        status = "0"
+    page = page_number(params)
+    try:
+        if not path.exists():
+            raise sqlite3.OperationalError("Database does not exist")
+        uri = f"{path.resolve().as_uri()}?mode=ro"
+        with sqlite3.connect(uri, uri=True) as connection:
+            connection.row_factory = sqlite3.Row
+            connection.create_function("publication_timestamp", 1, publication_timestamp, deterministic=True)
+            zone = ZoneInfo(configured_timezone(connection))
+            available_feeds = connection.execute("SELECT id, url, title FROM feeds ORDER BY id").fetchall()
+            condition = "a.is_skipped = 1"
+            query_params: list[str | int] = []
+            if feed_id:
+                condition += " AND a.feed_url = (SELECT url FROM feeds WHERE CAST(id AS TEXT) = ?)"
+                query_params.append(feed_id)
+            if status != "all":
+                condition += " AND a.is_read = ?"
+                query_params.append(int(status))
+            total = connection.execute(
+                f"SELECT COUNT(*) FROM articles a WHERE {condition}", query_params
+            ).fetchone()[0]
+            rows = connection.execute(
+                f"""SELECT a.id, a.is_read, a.title, a.url, a.model, a.published_at, a.created_at,
+                           a.relevance_score,
+                           COALESCE(NULLIF(f.title, ''), a.feed_title, a.feed_url) AS source_title
+                    FROM articles a LEFT JOIN feeds f ON f.url = a.feed_url
+                    WHERE {condition}
+                    ORDER BY publication_timestamp(a.published_at) DESC, a.created_at DESC, a.id DESC
+                    LIMIT ? OFFSET ?""",
+                [*query_params, PAGE_SIZE, (page - 1) * PAGE_SIZE],
+            ).fetchall()
+    except sqlite3.Error:
+        logging.exception("Could not read skipped articles from database")
+        raise ServiceError('データベースを読み込めません。', 503)
+
+    items = [
+        {
+            **dict(row),
+            "safe_url": safe_url(row["url"]),
+            "published_at": display_timestamp(row["published_at"], zone),
+            "created_at": display_timestamp(row["created_at"], zone),
+        }
+        for row in rows
+    ]
+    return dict(
+        error=False,
+        error_message=params.get("error") or None,
+        feed_id=feed_id,
+        status=status,
+        feeds=[dict(feed) for feed in available_feeds],
+        articles=items,
+        page=page,
+        total=total,
+        page_size=PAGE_SIZE,
+    )
+
+
+def update_skipped_article_state(path: Path, article_id: int, status: int) -> dict[str, object]:
+    if status not in SKIPPED_FEEDBACK_STATUSES:
+        raise ServiceError('有効な記事状態を指定してください。', 400)
+    with connect_db(path) as connection:
+        row = connection.execute(
+            "SELECT url, title, is_skipped FROM articles WHERE id = ?",
+            (article_id,),
+        ).fetchone()
+        if row is None:
+            raise ServiceError('記事がありません。', 404)
+        url, title, is_skipped = str(row[0]), str(row[1]), int(row[2])
+        if is_skipped != 1:
+            raise ServiceError('この記事はスキップ済みではありません。', 409)
+        if status in (interest.STATUS_NOT_INTERESTED, interest.STATUS_READ):
+            cursor = connection.execute(
+                "UPDATE articles SET is_read = ? WHERE id = ? AND is_skipped = 1",
+                (status, article_id),
+            )
+            if cursor.rowcount != 1:
+                raise ServiceError('記事の状態を更新できませんでした。', 409)
+            return {
+                "ok": True,
+                "promoted": False,
+                "article_id": article_id,
+                "is_read": status,
+            }
+
+    if not safe_url(url):
+        raise ServiceError('有効な記事 URL ではありません。', 400)
+
+    try:
+        result = summarize.fetch_and_summarize_article(url, title)
+    except requests.RequestException as exc:
+        logging.warning("Failed to fetch or summarize skipped article %s (%s): %s", article_id, url, exc)
+        raise ServiceError('記事本文の取得または要約に失敗しました。', 502) from exc
+    except ValueError as exc:
+        logging.warning("Failed to extract or summarize skipped article %s (%s): %s", article_id, url, exc)
+        raise ServiceError('記事本文の抽出または要約に失敗しました。', 502) from exc
+
+    body = str(result["body"])
+    summary = str(result["summary"])
+    model = str(result["model"])
+    raw_tags = result.get("tags", [])
+    tags = [str(tag) for tag in raw_tags] if isinstance(raw_tags, list) else []
+
+    with connect_db(path) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        current = connection.execute(
+            "SELECT is_skipped FROM articles WHERE id = ?",
+            (article_id,),
+        ).fetchone()
+        if current is None:
+            raise ServiceError('記事がありません。', 404)
+        if int(current[0]) != 1:
+            raise ServiceError('この記事はスキップ済みではありません。', 409)
+        connection.execute(
+            """UPDATE articles
+               SET summary = ?, body = ?, model = ?, is_skipped = 0, is_read = ?
+               WHERE id = ?""",
+            (summary, body, model, interest.STATUS_INTERESTED, article_id),
+        )
+        connection.execute("DELETE FROM article_tags WHERE article_id = ?", (article_id,))
+        for tag in tags:
+            connection.execute("INSERT OR IGNORE INTO tags (name) VALUES (?)", (tag,))
+            connection.execute(
+                "INSERT OR IGNORE INTO article_tags (article_id, tag_id) SELECT ?, id FROM tags WHERE name = ?",
+                (article_id, tag),
+            )
+    return {
+        "ok": True,
+        "promoted": True,
+        "article_id": article_id,
+        "is_read": interest.STATUS_INTERESTED,
+        "summary": summary,
+        "tags": tags,
+    }
 
 
 def start_retrieval(path: Path, options: dict[str, object] | None = None) -> int:

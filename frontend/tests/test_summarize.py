@@ -348,3 +348,34 @@ def test_retrieval_continues_without_skipping_when_filtering_disabled(tmp_path, 
     process_next(path, Progress())
     with sqlite3.connect(path) as connection:
         assert connection.execute("SELECT summary, is_skipped FROM articles WHERE url = 'https://example.com/a'").fetchone() == ('summary', 0)
+
+
+def test_fetch_and_summarize_article_returns_summary_and_tags(monkeypatch):
+    monkeypatch.setattr(
+        summarize.requests,
+        'get',
+        lambda url, **kw: SimpleNamespace(text='<html>article</html>', raise_for_status=lambda: None),
+    )
+    monkeypatch.setattr(summarize.trafilatura, 'extract', lambda *args, **kwargs: 'x' * 250)
+    monkeypatch.setattr(summarize, 'summarize_text', lambda title, body: f'要約:{title}')
+    monkeypatch.setattr(summarize, 'generate_tags', lambda title, summary: ['AI', 'Python'])
+
+    result = summarize.fetch_and_summarize_article('https://example.test/post', 'Test Post')
+    assert result == {
+        'body': 'x' * 250,
+        'summary': '要約:Test Post',
+        'tags': ['AI', 'Python'],
+        'model': summarize.MODEL_NAME,
+    }
+
+
+def test_fetch_and_summarize_article_rejects_short_extraction(monkeypatch):
+    monkeypatch.setattr(
+        summarize.requests,
+        'get',
+        lambda url, **kw: SimpleNamespace(text='<html>short</html>', raise_for_status=lambda: None),
+    )
+    monkeypatch.setattr(summarize.trafilatura, 'extract', lambda *args, **kwargs: 'short')
+
+    with pytest.raises(ValueError, match='抽出'):
+        summarize.fetch_and_summarize_article('https://example.test/short', 'Short Post')

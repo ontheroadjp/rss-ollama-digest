@@ -1,10 +1,11 @@
 # frontend/static/style.css
 
-記事一覧、横スクロール可能なタグ一覧、記事状態ボタン、おすすめ度スコアバッジ（`.score-badge`）、折り返し対応の検索・フィルタフォーム（`form[role="search"]`）、管理画面（タイムゾーン・興味フィルタリング設定フォームおよびテキストエリアを含む）と小画面向けフォームのスタイルを定義する（`frontend/static/style.css:1-63`）。
+記事一覧、複数ヘッダーナビゲーションリンク（`.header-links`）、横スクロール可能なタグ一覧、記事状態ボタン、昇格中ステータス表示（`.promote-status`）、おすすめ度スコアバッジ（`.score-badge`）、折り返し対応の検索・フィルタフォーム（`form[role="search"]`）、管理画面（タイムゾーン・興味フィルタリング設定フォームおよびテキストエリアを含む）と小画面向けフォームのスタイルを定義する（`frontend/static/style.css:1-65`）。
 
 ## 変更履歴（git log より自動生成）
 
-- 7b9a588 feat(#17): add three-mode article sorting and score display
+- 831c9d4 feat(#18): add skipped articles page with feedback controls and on-demand promotion
+- 4dfa1fc feat(#17): add three-mode article sorting and score display (#21)
 - 15918c7 feat(#16): add LLM interest profile generation and pre-summarization article scoring (#20)
 - cf1cbfa feat(#14): separate retrieval control, activity logs and live progress (#19)
 - 5bbfdc1 feat(#10): add article status and normalized tags (#11)

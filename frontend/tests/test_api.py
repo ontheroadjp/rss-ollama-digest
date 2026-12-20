@@ -214,3 +214,110 @@ def test_api_articles_all_unscored_legacy(api):
         payload = client.get(f'/api/articles?sort={mode}').json()
         assert payload['sort'] == mode
         assert [item['title'] for item in payload['articles']] == ['newer', 'older']
+
+
+def test_api_skipped_articles_list_feedback_and_promotion(api, monkeypatch):
+    import interest
+
+    client, path = api
+    with sqlite3.connect(path) as connection:
+        connection.execute("INSERT INTO feeds(url, title) VALUES ('https://feed-a.test/rss', 'Feed A')")
+        connection.execute("INSERT INTO feeds(url, title) VALUES ('https://feed-b.test/rss', 'Feed B')")
+        feed_a_id = connection.execute("SELECT id FROM feeds WHERE url = 'https://feed-a.test/rss'").fetchone()[0]
+        connection.executemany(
+            """INSERT INTO articles(url, title, summary, model, published_at, created_at, feed_url, feed_title, relevance_score, is_skipped, is_read)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            [
+                ('https://example.test/normal', 'Normal', '通常要約', 'model', '2026-11-12T00:00:00Z', '2026-11-12T00:00:00Z', 'https://feed-a.test/rss', 'Feed A', 80, 0, 0),
+                ('https://example.test/skip-1', 'Skipped 1', '', 'model', '2026-11-11T00:00:00Z', '2026-11-11T01:00:00Z', 'https://feed-a.test/rss', 'Feed A', 20, 1, 0),
+                ('https://example.test/skip-2', 'Skipped 2', '', 'model', '2026-11-10T00:00:00Z', '2026-11-10T01:00:00Z', 'https://feed-b.test/rss', 'Feed B', 35, 1, 0),
+                ('https://example.test/skip-3', 'Skipped 3', '', 'model', '2026-11-09T00:00:00Z', '2026-11-09T01:00:00Z', 'https://feed-a.test/rss', 'Feed A', 15, 1, 0),
+            ],
+        )
+        rows = dict(connection.execute('SELECT title, id FROM articles').fetchall())
+
+    listed = client.get('/api/skipped-articles').json()
+    assert listed['total'] == 3
+    assert [item['title'] for item in listed['articles']] == ['Skipped 1', 'Skipped 2', 'Skipped 3']
+    assert listed['articles'][0]['relevance_score'] == 20
+    assert listed['articles'][0]['source_title'] == 'Feed A'
+
+    feed_filtered = client.get(f'/api/skipped-articles?feed={feed_a_id}').json()
+    assert [item['title'] for item in feed_filtered['articles']] == ['Skipped 1', 'Skipped 3']
+
+    # Mark as not interested (1) and read (3) without running summarization
+    monkeypatch.setattr(summarize, 'fetch_and_summarize_article', lambda *args, **kwargs: pytest.fail('must not summarize'))
+    r1 = client.put(f"/api/skipped-articles/{rows['Skipped 1']}/state", json={'is_read': 1})
+    assert r1.status_code == 200
+    assert r1.json() == {'ok': True, 'promoted': False, 'article_id': rows['Skipped 1'], 'is_read': 1}
+    r2 = client.put(f"/api/skipped-articles/{rows['Skipped 2']}/state", json={'is_read': 3})
+    assert r2.status_code == 200
+    assert r2.json() == {'ok': True, 'promoted': False, 'article_id': rows['Skipped 2'], 'is_read': 3}
+
+    # Feedback is immediately visible to interest.collect_feedback
+    with sqlite3.connect(path) as connection:
+        snapshot = interest.collect_feedback(connection)
+        assert [item.title for item in snapshot.not_interested] == ['Skipped 1']
+        assert [item.title for item in snapshot.read] == ['Skipped 2']
+        assert snapshot.total_count == 2
+
+    assert [item['title'] for item in client.get('/api/skipped-articles').json()['articles']] == ['Skipped 3']
+    assert [item['title'] for item in client.get('/api/skipped-articles?status=1').json()['articles']] == ['Skipped 1']
+    assert [item['title'] for item in client.get('/api/skipped-articles?status=3').json()['articles']] == ['Skipped 2']
+    assert client.get('/api/skipped-articles?status=all').json()['total'] == 3
+
+    # Promote Skipped 3 to interested (2)
+    monkeypatch.setattr(
+        summarize,
+        'fetch_and_summarize_article',
+        lambda url, title: {'body': '抽出本文' * 60, 'summary': '昇格要約', 'tags': ['救済', 'AI'], 'model': 'qwen3.5:4b'},
+    )
+    promoted = client.put(f"/api/skipped-articles/{rows['Skipped 3']}/state", json={'is_read': 2})
+    assert promoted.status_code == 200
+    assert promoted.json() == {
+        'ok': True,
+        'promoted': True,
+        'article_id': rows['Skipped 3'],
+        'is_read': 2,
+        'summary': '昇格要約',
+        'tags': ['救済', 'AI'],
+    }
+
+    # Now appears in regular summarized articles (status=2) and disappears from skipped list
+    assert client.get('/api/skipped-articles?status=all').json()['total'] == 2
+    normal_interested = client.get('/api/articles?status=2').json()
+    assert normal_interested['total'] == 1
+    promoted_item = normal_interested['articles'][0]
+    assert promoted_item['title'] == 'Skipped 3'
+    assert promoted_item['summary'] == '昇格要約'
+    assert promoted_item['relevance_score'] == 15
+    assert sorted(tag['name'] for tag in promoted_item['tags']) == ['AI', '救済']
+
+
+def test_api_skipped_articles_error_handling(api, monkeypatch):
+    client, path = api
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            "INSERT INTO articles(url, title, summary, model, created_at, is_skipped) VALUES ('https://example.test/normal', 'Normal', '要約', 'm', '2026-11-12T00:00:00Z', 0)"
+        )
+        connection.execute(
+            "INSERT INTO articles(url, title, summary, model, created_at, is_skipped) VALUES ('javascript:alert(1)', 'Unsafe', '', 'm', '2026-11-12T00:00:00Z', 1)"
+        )
+        connection.execute(
+            "INSERT INTO articles(url, title, summary, model, created_at, is_skipped) VALUES ('https://example.test/fail', 'Fail', '', 'm', '2026-11-12T00:00:00Z', 1)"
+        )
+        rows = dict(connection.execute('SELECT title, id FROM articles').fetchall())
+
+    assert client.put('/api/skipped-articles/999/state', json={'is_read': 1}).status_code == 404
+    assert client.put(f"/api/skipped-articles/{rows['Normal']}/state", json={'is_read': 1}).status_code == 409
+    assert client.put(f"/api/skipped-articles/{rows['Unsafe']}/state", json={'is_read': 2}).status_code == 400
+    assert client.put(f"/api/skipped-articles/{rows['Fail']}/state", json={'is_read': 0}).status_code == 422
+
+    def fail_promote(url, title):
+        raise services.requests.ConnectionError('ollama down')
+
+    monkeypatch.setattr(summarize, 'fetch_and_summarize_article', fail_promote)
+    failed = client.put(f"/api/skipped-articles/{rows['Fail']}/state", json={'is_read': 2})
+    assert failed.status_code == 502
+    with sqlite3.connect(path) as connection:
+        assert connection.execute('SELECT is_skipped, is_read, summary FROM articles WHERE id = ?', (rows['Fail'],)).fetchone() == (1, 0, '')

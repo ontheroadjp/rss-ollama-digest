@@ -7,7 +7,7 @@
   <link rel="stylesheet" href="{{ url_for('static', path='style.css') }}">
 </head>
 <body><main>
-  <header><a class="header-link" href="{{ url_for('index') }}">記事一覧へ</a><p class="eyebrow">RSS OLLAMA DIGEST</p><h1>管理画面</h1><p>表示とフィードを管理します。</p></header>
+  <header><div class="header-links"><a href="{{ url_for('index') }}">記事一覧へ</a><a href="{{ url_for('skipped_articles') }}">スキップ済み記事</a></div><p class="eyebrow">RSS OLLAMA DIGEST</p><h1>管理画面</h1><p>表示とフィードを管理します。</p></header>
   <nav class="settings-tabs" aria-label="管理画面の設定">
     <a href="{{ url_for('feeds').include_query_params(tab='basic') }}" {% if tab == 'basic' %}aria-current="page"{% endif %}>基本設定</a>
     <a href="{{ url_for('feeds').include_query_params(tab='feeds') }}" {% if tab == 'feeds' %}aria-current="page"{% endif %}>フィード設定</a>
