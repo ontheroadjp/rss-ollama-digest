@@ -4,13 +4,16 @@ import json
 import os
 import sqlite3
 import sys
-import threading
+import logging
+from collections.abc import Callable
+from pathlib import Path
+from types import SimpleNamespace
 import time
 import feedparser
 import requests
 import trafilatura
 
-from database import init_db
+from database import connect_db
 
 # --- Default Configuration ---
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434/api/generate")
@@ -20,20 +23,8 @@ MAX_TEXT_CHARS = 4000  # Balanced length for fast CPU prefill on T480s
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.environ.get("DATABASE_PATH", os.path.join(BASE_DIR, "summaries.db"))
 WEBHOOK_URL = ""
-RUN_ID: int | None = None
-
-
-def log(msg):
-    """Print timestamped message immediately without buffering."""
-    now = datetime.datetime.now().strftime("%H:%M:%S")
-    line = f"[{now}] {msg}"
-    print(line, flush=True)
-    if RUN_ID is not None:
-        try:
-            with sqlite3.connect(DB_PATH, timeout=30) as connection:
-                connection.execute("INSERT INTO run_logs (run_id, line) VALUES (?, ?)", (RUN_ID, line))
-        except sqlite3.Error as exc:
-            print(f"[WARN] Could not save progress: {exc}", file=sys.stderr, flush=True)
+def log(msg: str) -> None:
+    logging.getLogger(__name__).debug(msg)
 
 
 def is_already_processed(conn, url, feed_url=None, guid=None):
@@ -96,9 +87,6 @@ def generate_tags(title: str, summary: str) -> list[str]:
     return cleaned
 
 
-def stop_requested(conn: sqlite3.Connection) -> bool:
-    return RUN_ID is not None and conn.execute("SELECT status FROM runs WHERE id = ?", (RUN_ID,)).fetchone()[0] == "stopping"
-
 
 def summarize_text(title, text):
     truncated_text = text[:MAX_TEXT_CHARS]
@@ -127,77 +115,16 @@ def summarize_text(title, text):
         },
     }
 
-    start_time = time.perf_counter()
-    is_tty = sys.stdout.isatty()
-    spinner = ["|", "/", "-", "\\"]
-    estimated_max_tokens = 220
-    bar_width = 20
-
     full_response = []
-    state = {"tokens": 0, "done": False}
-    lock = threading.Lock()
-
-    def render_progress():
-        tick = 0
-        while True:
-            with lock:
-                if state["done"]:
+    with requests.post(OLLAMA_URL, json=payload, stream=True, timeout=(5, 300)) as response:
+        response.raise_for_status()
+        for line in response.iter_lines():
+            if line:
+                chunk = json.loads(line)
+                full_response.append(chunk.get('response', ''))
+                if chunk.get('done'):
                     break
-                tokens = state["tokens"]
-            elapsed = time.perf_counter() - start_time
-            spin = spinner[tick % len(spinner)]
-            if tokens == 0:
-                line_str = f"  {spin} [--------------------]   0% | Reading prompt... | {elapsed:.1f}s"
-            else:
-                ratio = min(tokens / estimated_max_tokens, 0.99)
-                filled = int(bar_width * ratio)
-                bar = "#" * filled + "-" * (bar_width - filled)
-                percent = int(ratio * 100)
-                line_str = f"  {spin} [{bar}] {percent:3d}% | {tokens} tokens | {elapsed:.1f}s"
-            sys.stdout.write(f"\r{line_str:<70}")
-            sys.stdout.flush()
-            tick += 1
-            time.sleep(0.2)
-
-    monitor_thread = None
-    if is_tty:
-        monitor_thread = threading.Thread(target=render_progress, daemon=True)
-        monitor_thread.start()
-
-    try:
-        with requests.post(OLLAMA_URL, json=payload, stream=True, timeout=300) as res:
-            res.raise_for_status()
-            last_progress = time.perf_counter()
-            for line in res.iter_lines():
-                if not line:
-                    continue
-                chunk = json.loads(line.decode("utf-8"))
-                token_text = chunk.get("response", "")
-                thinking_text = chunk.get("thinking", "")
-                if token_text or thinking_text:
-                    if token_text:
-                        full_response.append(token_text)
-                    with lock:
-                        state["tokens"] += 1
-                    if RUN_ID is not None and time.perf_counter() - last_progress >= 5:
-                        log(f"  Generating summary: {state['tokens']} tokens ({time.perf_counter() - start_time:.1f}s)")
-                        last_progress = time.perf_counter()
-
-                if chunk.get("done"):
-                    break
-    finally:
-        with lock:
-            state["done"] = True
-        if monitor_thread:
-            monitor_thread.join()
-        if is_tty:
-            elapsed = time.perf_counter() - start_time
-            bar = "#" * bar_width
-            done_str = f"  * [{bar}] 100% | {state['tokens']} tokens | {elapsed:.1f}s"
-            sys.stdout.write(f"\r{done_str:<70}\n")
-            sys.stdout.flush()
-
-    return "".join(full_response).strip()
+    return ''.join(full_response).strip()
 
 
 def send_notification(message):
@@ -207,50 +134,32 @@ def send_notification(message):
     try:
         requests.post(WEBHOOK_URL, json=payload, timeout=10)
     except Exception as e:
-        log(f"[ERROR] Failed to send notification: {e}")
+        logging.getLogger(__name__).exception("Failed to send notification")
 
 
-def main():
-    parser = argparse.ArgumentParser(
-        description="Fetch RSS articles, summarize them with a local LLM, and store in SQLite."
-    )
-    parser.add_argument(
-        "-n", "--limit",
-        type=int,
-        default=None,
-        help="Override the configured maximum number of articles per feed"
-    )
-    parser.add_argument(
-        "--ignore-history",
-        action="store_true",
-        help="Ignore existing DB records and re-summarize latest articles (for testing)"
-    )
-    parser.add_argument("--run-id", type=int, help=argparse.SUPPRESS)
-    args = parser.parse_args()
-    global RUN_ID
-    RUN_ID = args.run_id
-
-    script_start = time.perf_counter()
-    limit_label = str(args.limit) if args.limit is not None else "feed settings"
-    log(f"=== Process started (Max articles per feed: {limit_label} | Model: {MODEL_NAME}) ===")
-    log(f"[INFO] Database: {DB_PATH}")
-
-    conn = init_db(DB_PATH)
+def retrieve(path: Path, options: dict[str, object], progress: Callable[..., None],
+             cancelled: Callable[[], bool]) -> dict[str, object]:
+    args = SimpleNamespace(limit=options.get('limit'), ignore_history=options.get('ignore_history', False))
+    conn = connect_db(path)
     try:
-        if args.run_id is not None:
-            conn.execute("UPDATE runs SET status = 'running', started_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'queued'", (args.run_id,))
-            conn.commit()
         if args.ignore_history:
             log("[INFO] Test mode: Will overwrite existing records in DB.")
 
         feeds = conn.execute("SELECT id, url, title, article_limit FROM feeds ORDER BY id").fetchall()
         entries = []
         errors = []
-        for feed_id, feed_url, title, configured_limit in feeds:
-            if stop_requested(conn):
+        for feed_index, (feed_id, feed_url, title, configured_limit) in enumerate(feeds):
+            progress(phase='フィード取得中', current=feed_index, total=len(feeds), target=title or feed_url)
+            if cancelled():
                 break
             log(f"1/4 Fetching RSS feed: {feed_url}")
-            feed = feedparser.parse(feed_url)
+            try:
+                response = requests.get(feed_url, timeout=(5, 30))
+                response.raise_for_status()
+                feed = feedparser.parse(response.content)
+            except requests.RequestException as exc:
+                errors.append(f'フィード取得失敗: {feed_url}: {exc}')
+                continue
             feed_title = feed.feed.get("title", "").strip()
             if not title and feed_title:
                 conn.execute("UPDATE feeds SET title = ? WHERE id = ? AND title = ''", (feed_title, feed_id))
@@ -269,8 +178,9 @@ def main():
         limited_feeds: set[str] = set()
 
         for idx, (feed_url, feed_title, feed_limit, entry) in enumerate(entries, start=1):
-            if stop_requested(conn):
+            if cancelled():
                 break
+            progress(phase='記事処理中', current=idx-1, total=total_entries, target=entry.get('title', ''), saved=processed_count)
             url = entry.get("link")
             guid = entry.get("id") or None
             if url:
@@ -299,11 +209,18 @@ def main():
 
             # Step 2: Download HTML
             log("2/4 Downloading article page...")
-            downloaded = trafilatura.fetch_url(url)
+            progress(phase='記事本文取得中')
+            try:
+                response = requests.get(url, timeout=(5, 30))
+                response.raise_for_status()
+                downloaded = response.text
+            except requests.RequestException as exc:
+                errors.append(f'本文取得失敗: {url}: {exc}')
+                continue
             if not downloaded:
                 log("-> [FAILED] Could not download page. Skipping.")
                 continue
-            if stop_requested(conn):
+            if cancelled():
                 break
 
             # Step 3: Extract main text
@@ -315,7 +232,7 @@ def main():
                 char_len = len(body_text) if body_text else 0
                 log(f"-> [SKIP] Text too short or extraction failed (Length: {char_len} chars).")
                 continue
-            if stop_requested(conn):
+            if cancelled():
                 break
 
             target_len = min(len(body_text), MAX_TEXT_CHARS)
@@ -325,10 +242,14 @@ def main():
             log(f"4/4 Generating summary with Ollama ({MODEL_NAME})...")
             article_start = time.perf_counter()
             try:
+                progress(phase='記事の要約中')
                 summary = summarize_text(title, body_text)
-                if stop_requested(conn):
+                if cancelled():
                     break
+                progress(phase='タグ生成中')
                 tags = generate_tags(title, summary)
+                if cancelled():
+                    break
                 elapsed = time.perf_counter() - article_start
                 log(f"-> Summary complete! (Elapsed: {elapsed:.1f}s)")
 
@@ -364,21 +285,24 @@ def main():
         else:
             log("No new articles were summarized.")
 
-        total_elapsed = time.perf_counter() - script_start
-        log(f"=== All tasks finished (Processed: {processed_count} | Total time: {total_elapsed:.1f}s) ===")
-        if args.run_id is not None:
-            status = "stopped" if stop_requested(conn) else ("failed" if errors else "completed")
-            message = f"{processed_count} 件の記事を要約しました。" + " ".join(errors)
-            conn.execute("UPDATE runs SET status = CASE WHEN status = 'stopping' THEN 'stopped' ELSE ? END, message = ?, processed_count = ?, fetched_count = ?, finished_at = CURRENT_TIMESTAMP WHERE id = ?", (status, message, processed_count, total_entries, args.run_id))
-            conn.commit()
-    except Exception as exc:
-        if args.run_id is not None:
-            conn.execute("UPDATE runs SET status = 'failed', message = ? WHERE id = ?", (str(exc), args.run_id))
-            conn.commit()
-        raise
+        return {'saved': processed_count, 'fetched': total_entries, 'errors': errors, 'cancelled': cancelled()}
     finally:
         conn.close()
 
 
-if __name__ == "__main__":
+def main() -> None:
+    parser = argparse.ArgumentParser(description='Queue RSS retrieval for the worker.')
+    parser.add_argument('-n', '--limit', type=int)
+    parser.add_argument('--ignore-history', action='store_true')
+    args = parser.parse_args()
+    if args.limit is not None and args.limit < 1:
+        parser.error('--limit must be positive')
+    response = requests.post(os.environ.get('API_URL', 'http://127.0.0.1:8000') + '/api/retrievals',
+                             json={'limit': args.limit, 'ignore_history': args.ignore_history}, timeout=10)
+    if not response.ok:
+        parser.exit(1, response.text + '\n')
+    print(f"取得を受け付けました (job {response.json()['id']})。")
+
+
+if __name__ == '__main__':
     main()

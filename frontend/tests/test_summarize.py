@@ -5,6 +5,17 @@ from types import SimpleNamespace
 import summarize
 import pytest
 from database import init_db
+from jobs import enqueue
+from worker import process_next
+from progress import Progress
+
+def queue_cli_options(path):
+    options = {'ignore_history': '--ignore-history' in sys.argv}
+    if '-n' in sys.argv:
+        options['limit'] = int(sys.argv[sys.argv.index('-n')+1])
+    with init_db(path) as connection:
+        enqueue(connection, options=options)
+
 
 real_generate_tags = summarize.generate_tags
 
@@ -12,6 +23,7 @@ real_generate_tags = summarize.generate_tags
 @pytest.fixture(autouse=True)
 def mock_tags(monkeypatch):
     monkeypatch.setattr(summarize, 'generate_tags', lambda title, summary: ['技術'])
+    monkeypatch.setattr(summarize.requests, 'get', lambda url, **kw: SimpleNamespace(content=url, text='html', raise_for_status=lambda: None))
 
 
 def test_existing_database_migrates_once(tmp_path):
@@ -50,7 +62,8 @@ def test_multiple_feeds_have_independent_limits(tmp_path, monkeypatch):
     monkeypatch.setattr(summarize.trafilatura, 'fetch_url', lambda url: 'html')
     monkeypatch.setattr(summarize.trafilatura, 'extract', lambda *args, **kwargs: 'x' * 201)
     monkeypatch.setattr(summarize, 'summarize_text', lambda title, body: 'summary')
-    summarize.main()
+    queue_cli_options(path)
+    process_next(path, Progress())
     assert len(fetched) == 2
     with sqlite3.connect(path) as connection:
         assert connection.execute('SELECT COUNT(*) FROM articles').fetchone()[0] == 2
@@ -61,17 +74,14 @@ def test_web_run_records_progress(tmp_path, monkeypatch):
     path = tmp_path / 'articles.db'
     with init_db(path) as connection:
         connection.execute("INSERT INTO feeds (url) VALUES ('https://example.com/rss')")
-        run_id = connection.execute("INSERT INTO runs (status) VALUES ('queued')").lastrowid
+        run_id = enqueue(connection)
     monkeypatch.setattr(summarize, 'DB_PATH', str(path))
-    monkeypatch.setattr(sys, 'argv', ['summarize.py', '--run-id', str(run_id)])
+
     monkeypatch.setattr(summarize.feedparser, 'parse', lambda url: SimpleNamespace(feed={}, entries=[], get=lambda key: False))
-    summarize.main()
-    monkeypatch.setattr(summarize, 'RUN_ID', None)
+    process_next(path, Progress())
     with sqlite3.connect(path) as connection:
-        lines = [row[0] for row in connection.execute('SELECT line FROM run_logs WHERE run_id = ? ORDER BY id', (run_id,))]
-        assert any('Fetching RSS feed' in line for line in lines)
-        assert any('All tasks finished' in line for line in lines)
-        assert connection.execute('SELECT status FROM runs WHERE id = ?', (run_id,)).fetchone()[0] == 'completed'
+        assert connection.execute("SELECT event FROM activity_logs ORDER BY id").fetchall() == [('accepted',), ('started',), ('completed',)]
+        assert connection.execute('SELECT status FROM retrieval_jobs WHERE id = ?', (run_id,)).fetchone()[0] == 'completed'
 
 
 def test_default_has_no_article_limit(tmp_path, monkeypatch):
@@ -87,7 +97,8 @@ def test_default_has_no_article_limit(tmp_path, monkeypatch):
     monkeypatch.setattr(summarize.trafilatura, 'fetch_url', lambda url: 'html')
     monkeypatch.setattr(summarize.trafilatura, 'extract', lambda *args, **kwargs: 'x' * 201)
     monkeypatch.setattr(summarize, 'summarize_text', lambda title, body: 'summary')
-    summarize.main()
+    queue_cli_options(path)
+    process_next(path, Progress())
     with sqlite3.connect(path) as connection:
         assert connection.execute('SELECT COUNT(*) FROM articles').fetchone()[0] == 7
 
@@ -107,14 +118,16 @@ def test_configured_limits_and_cli_override(tmp_path, monkeypatch):
     monkeypatch.setattr(summarize.trafilatura, 'extract', lambda *args, **kwargs: 'x' * 201)
     monkeypatch.setattr(summarize, 'summarize_text', lambda title, body: 'summary')
     monkeypatch.setattr(sys, 'argv', ['summarize.py'])
-    summarize.main()
+    queue_cli_options(path)
+    process_next(path, Progress())
     with sqlite3.connect(path) as connection:
         assert connection.execute('SELECT COUNT(*) FROM articles').fetchone()[0] == 3
         assert connection.execute('SELECT title FROM feeds ORDER BY id').fetchall() == [('Automatic',), ('Custom',)]
         assert connection.execute("SELECT feed_title FROM articles WHERE url = 'https://a.test/0'").fetchone()[0] == 'Automatic'
         connection.execute('DELETE FROM articles')
     monkeypatch.setattr(sys, 'argv', ['summarize.py', '-n', '3'])
-    summarize.main()
+    queue_cli_options(path)
+    process_next(path, Progress())
     with sqlite3.connect(path) as connection:
         assert connection.execute('SELECT COUNT(*) FROM articles').fetchone()[0] == 6
 
@@ -129,7 +142,8 @@ def test_existing_articles_are_linked_to_feed_without_resummarizing(tmp_path, mo
     monkeypatch.setattr(summarize.feedparser, 'parse', lambda url: SimpleNamespace(
         feed={'title': 'Source'}, entries=[{'link': 'https://example.com/old', 'title': 'old'}], get=lambda key: False,
     ))
-    summarize.main()
+    queue_cli_options(path)
+    process_next(path, Progress())
     with sqlite3.connect(path) as connection:
         assert connection.execute('SELECT summary, feed_url, feed_title FROM articles').fetchone() == ('saved', 'https://example.com/rss', 'Source')
 
@@ -151,14 +165,16 @@ def test_stop_requested_before_worker_starts(tmp_path, monkeypatch):
     path = tmp_path / 'articles.db'
     with init_db(path) as connection:
         connection.execute("INSERT INTO feeds(url) VALUES ('feed')")
-        run_id = connection.execute("INSERT INTO runs(status) VALUES ('stopping')").lastrowid
+        run_id = enqueue(connection)
+    from jobs import request_stop
+    with init_db(path) as connection:
+        request_stop(connection, run_id)
     monkeypatch.setattr(summarize, 'DB_PATH', str(path))
-    monkeypatch.setattr(sys, 'argv', ['summarize.py', '--run-id', str(run_id)])
+
     monkeypatch.setattr(summarize.feedparser, 'parse', lambda url: pytest.fail('stopped run fetched feed'))
-    summarize.main()
-    monkeypatch.setattr(summarize, 'RUN_ID', None)
+    process_next(path, Progress())
     with sqlite3.connect(path) as connection:
-        assert connection.execute('SELECT status FROM runs').fetchone()[0] == 'stopped'
+        assert connection.execute('SELECT status FROM retrieval_jobs').fetchone()[0] == 'stopped'
 
 
 def test_tags_are_deduplicated_and_limited(monkeypatch):
@@ -177,21 +193,20 @@ def test_stop_during_summary_leaves_article_for_next_run(tmp_path, monkeypatch):
     path = tmp_path / 'articles.db'
     with init_db(path) as connection:
         connection.execute("INSERT INTO feeds(url) VALUES ('feed')")
-        run_id = connection.execute("INSERT INTO runs(status) VALUES ('queued')").lastrowid
+        run_id = enqueue(connection)
     monkeypatch.setattr(summarize, 'DB_PATH', str(path))
-    monkeypatch.setattr(sys, 'argv', ['summarize.py', '--run-id', str(run_id)])
+
     monkeypatch.setattr(summarize.feedparser, 'parse', lambda url: SimpleNamespace(feed={}, entries=[{'link': 'article'}], get=lambda key: False))
     monkeypatch.setattr(summarize.trafilatura, 'fetch_url', lambda url: 'html')
     monkeypatch.setattr(summarize.trafilatura, 'extract', lambda *args, **kwargs: 'x' * 201)
 
     def stop_during_summary(title, body):
         with sqlite3.connect(path) as connection:
-            connection.execute("UPDATE runs SET status = 'stopping' WHERE id = ?", (run_id,))
+            connection.execute("UPDATE retrieval_jobs SET status = 'stopping' WHERE id = ?", (run_id,))
         return 'summary'
 
     monkeypatch.setattr(summarize, 'summarize_text', stop_during_summary)
-    summarize.main()
-    monkeypatch.setattr(summarize, 'RUN_ID', None)
+    process_next(path, Progress())
     with sqlite3.connect(path) as connection:
         assert connection.execute('SELECT count(*) FROM articles').fetchone()[0] == 0
-        assert connection.execute('SELECT status FROM runs').fetchone()[0] == 'stopped'
+        assert connection.execute('SELECT status FROM retrieval_jobs').fetchone()[0] == 'stopped'
