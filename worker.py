@@ -36,7 +36,13 @@ def process_next(path: Path, progress: Progress, shutdown: threading.Event | Non
     try:
         result = retrieve(path, json.loads(options), progress.update, cancelled)
         status = 'stopped' if result['cancelled'] else 'failed' if result['errors'] else 'completed'
-        message = f"{result['saved']} 件の記事を要約しました。" + ' '.join(result['errors'])
+        skipped = result.get('skipped', 0)
+        summary_message = (
+            f"{result['saved']} 件の記事を要約しました。"
+            if not skipped
+            else f"{result['saved']} 件の記事を要約し、{skipped} 件をスキップしました。"
+        )
+        message = summary_message + ' '.join(result['errors'])
     except Exception as exc:
         logging.exception('Retrieval failed')
         status, message, result = 'failed', str(exc), {}

@@ -14,6 +14,7 @@ import requests
 import trafilatura
 
 from database import connect_db
+import interest
 
 # --- Default Configuration ---
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434/api/generate")
@@ -33,14 +34,29 @@ def is_already_processed(conn, url, feed_url=None, guid=None):
     return cur.fetchone() is not None
 
 
-def save_article_to_db(conn, url, title, summary, model, published_at, feed_url, feed_title, overwrite=False, body=None, guid=None, tags=None):
-    """Insert or update a single summarized article and commit immediately."""
+def save_article_to_db(
+    conn,
+    url,
+    title,
+    summary,
+    model,
+    published_at,
+    feed_url,
+    feed_title,
+    overwrite=False,
+    body=None,
+    guid=None,
+    tags=None,
+    relevance_score: int | None = None,
+    is_skipped: int = 0,
+):
+    """Insert or update a single article record and commit immediately."""
     created_at = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
     if overwrite:
         conn.execute(
             """
-            INSERT INTO articles (url, title, summary, model, published_at, created_at, feed_url, feed_title, body, guid)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO articles (url, title, summary, model, published_at, created_at, feed_url, feed_title, body, guid, relevance_score, is_skipped)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(url) DO UPDATE SET
                 title = excluded.title,
                 summary = excluded.summary,
@@ -49,17 +65,20 @@ def save_article_to_db(conn, url, title, summary, model, published_at, feed_url,
                 created_at = excluded.created_at,
                 feed_url = excluded.feed_url,
                 feed_title = excluded.feed_title,
-                body = excluded.body, guid = excluded.guid
+                body = excluded.body,
+                guid = excluded.guid,
+                relevance_score = excluded.relevance_score,
+                is_skipped = excluded.is_skipped
             """,
-            (url, title, summary, model, published_at, created_at, feed_url, feed_title, body, guid),
+            (url, title, summary, model, published_at, created_at, feed_url, feed_title, body, guid, relevance_score, is_skipped),
         )
     else:
         cursor = conn.execute(
             """
-            INSERT OR IGNORE INTO articles (url, title, summary, model, published_at, created_at, feed_url, feed_title, body, guid)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT OR IGNORE INTO articles (url, title, summary, model, published_at, created_at, feed_url, feed_title, body, guid, relevance_score, is_skipped)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (url, title, summary, model, published_at, created_at, feed_url, feed_title, body, guid),
+            (url, title, summary, model, published_at, created_at, feed_url, feed_title, body, guid, relevance_score, is_skipped),
         )
         if cursor.rowcount == 0:
             conn.commit()
@@ -70,6 +89,58 @@ def save_article_to_db(conn, url, title, summary, model, published_at, feed_url,
         conn.execute("INSERT OR IGNORE INTO tags (name) VALUES (?)", (tag,))
         conn.execute("INSERT OR IGNORE INTO article_tags (article_id, tag_id) SELECT ?, id FROM tags WHERE name = ?", (article_id, tag))
     conn.commit()
+
+
+def save_skipped_article_to_db(
+    conn: sqlite3.Connection,
+    url: str,
+    title: str,
+    model: str,
+    published_at: str,
+    feed_url: str,
+    feed_title: str,
+    relevance_score: int,
+    overwrite: bool = False,
+    guid: str | None = None,
+) -> None:
+    """Persist an article skipped before full-body download and summarization."""
+    save_article_to_db(
+        conn=conn,
+        url=url,
+        title=title,
+        summary="",
+        model=model,
+        published_at=published_at,
+        feed_url=feed_url,
+        feed_title=feed_title,
+        overwrite=overwrite,
+        body=None,
+        guid=guid,
+        tags=None,
+        relevance_score=relevance_score,
+        is_skipped=1,
+    )
+
+
+def refresh_interest_profile(conn: sqlite3.Connection, *, force: bool = False) -> dict[str, object] | None:
+    """Refresh the user interest profile using the configured Ollama endpoint and model."""
+    return interest.refresh_interest_profile(
+        conn,
+        force=force,
+        ollama_url=OLLAMA_URL,
+        model_name=MODEL_NAME,
+    )
+
+
+def score_article(profile: str, title: str, rss_summary: str = "") -> int:
+    """Score an incoming RSS entry against the user interest profile (0-100)."""
+    return interest.score_article(
+        profile,
+        title,
+        rss_summary,
+        ollama_url=OLLAMA_URL,
+        model_name=MODEL_NAME,
+    )
 
 
 def generate_tags(title: str, summary: str) -> list[str]:
@@ -148,6 +219,26 @@ def retrieve(path: Path, options: dict[str, object], progress: Callable[..., Non
         feeds = conn.execute("SELECT id, url, title, article_limit FROM feeds ORDER BY id").fetchall()
         entries = []
         errors = []
+        interest_settings = interest.get_interest_settings(conn)
+        filtering_enabled = bool(interest_settings["enabled"])
+        score_threshold = int(interest_settings["threshold"])
+        active_profile: str | None = None
+        if filtering_enabled and not cancelled():
+            if interest.has_sufficient_feedback(conn):
+                if interest.needs_profile_refresh(conn, settings=interest_settings):
+                    progress(phase='興味プロファイル更新中')
+                    try:
+                        refreshed = refresh_interest_profile(conn)
+                        if refreshed:
+                            active_profile = str(refreshed["profile"]).strip() or None
+                    except Exception as exc:
+                        log(f"[WARN] Failed to refresh interest profile: {exc}")
+                        errors.append(f"興味プロファイルの更新に失敗しました: {exc}")
+                        active_profile = str(interest_settings["profile"]).strip() or None
+                else:
+                    active_profile = str(interest_settings["profile"]).strip() or None
+            else:
+                log("[INFO] Cold start: insufficient feedback for interest filtering; summarizing without skipping.")
         for feed_index, (feed_id, feed_url, title, configured_limit) in enumerate(feeds):
             progress(phase='フィード取得中', current=feed_index, total=len(feeds), target=title or feed_url)
             if cancelled():
@@ -174,6 +265,7 @@ def retrieve(path: Path, options: dict[str, object], progress: Callable[..., Non
 
         summaries_for_notify = []
         processed_count = 0
+        skipped_count = 0
         feed_counts: dict[str, int] = {}
         limited_feeds: set[str] = set()
 
@@ -202,6 +294,34 @@ def retrieve(path: Path, options: dict[str, object], progress: Callable[..., Non
             if not args.ignore_history and is_already_processed(conn, url, feed_url, guid):
                 log(f"[SKIP] Already in DB ({idx}/{total_entries}): {title}")
                 continue
+
+            relevance_score: int | None = None
+            if filtering_enabled and active_profile:
+                rss_summary = str(entry.get("summary") or entry.get("description") or "")
+                progress(phase='記事スコア判定中')
+                try:
+                    relevance_score = score_article(active_profile, title, rss_summary)
+                except Exception as exc:
+                    log(f"[WARN] Failed to score article ({url}): {exc}")
+                    errors.append(f"スコア判定に失敗しました: {url}: {exc}")
+                if cancelled():
+                    break
+                if relevance_score is not None and relevance_score < score_threshold:
+                    save_skipped_article_to_db(
+                        conn=conn,
+                        url=url,
+                        title=title,
+                        model=MODEL_NAME,
+                        published_at=published_at,
+                        feed_url=feed_url,
+                        feed_title=feed_title,
+                        relevance_score=relevance_score,
+                        overwrite=args.ignore_history,
+                        guid=guid,
+                    )
+                    skipped_count += 1
+                    log(f"-> [SKIP] Relevance score {relevance_score} < {score_threshold}: {title}")
+                    continue
 
             current_num = feed_counts.get(feed_url, 0) + 1
             limit_label = str(feed_limit) if feed_limit is not None else "unlimited"
@@ -263,7 +383,11 @@ def retrieve(path: Path, options: dict[str, object], progress: Callable[..., Non
                     feed_url=feed_url,
                     feed_title=feed_title,
                     overwrite=args.ignore_history,
-                    body=body_text, guid=guid, tags=tags,
+                    body=body_text,
+                    guid=guid,
+                    tags=tags,
+                    relevance_score=relevance_score,
+                    is_skipped=0,
                 )
                 log(f"-> Saved to SQLite (DB: {os.path.basename(DB_PATH)})")
 
@@ -285,7 +409,13 @@ def retrieve(path: Path, options: dict[str, object], progress: Callable[..., Non
         else:
             log("No new articles were summarized.")
 
-        return {'saved': processed_count, 'fetched': total_entries, 'errors': errors, 'cancelled': cancelled()}
+        return {
+            'saved': processed_count,
+            'skipped': skipped_count,
+            'fetched': total_entries,
+            'errors': errors,
+            'cancelled': cancelled(),
+        }
     finally:
         conn.close()
 

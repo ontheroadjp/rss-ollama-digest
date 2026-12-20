@@ -11,6 +11,7 @@ import feedparser
 import requests
 
 from database import connect_db
+import interest
 from activity import CATEGORIES, settings_changed
 from jobs import enqueue, request_stop
 import json
@@ -95,7 +96,18 @@ def list_feeds(path: Path) -> list[dict[str, object]]:
 def get_settings(path: Path) -> dict[str, str]:
     with connect_db(path) as connection:
         values = dict(connection.execute('SELECT key,value FROM settings'))
-    return {'timezone': DEFAULT_TIMEZONE, 'schedule_mode': 'disabled', 'schedule_interval': '60', 'schedule_time': '09:00', **values}
+    return {
+        'timezone': DEFAULT_TIMEZONE,
+        'schedule_mode': 'disabled',
+        'schedule_interval': '60',
+        'schedule_time': '09:00',
+        'interest_filter_enabled': 'false',
+        'interest_score_threshold': str(interest.DEFAULT_SCORE_THRESHOLD),
+        'interest_profile': '',
+        'interest_profile_updated_at': '',
+        'interest_profile_feedback_count': '0',
+        **values,
+    }
 
 
 def list_logs(path: Path, category: str = '', page: int = 1) -> dict[str, object]:
@@ -125,12 +137,19 @@ def management(path: Path, params: dict[str, str]) -> dict[str, object]:
                 'duration': item['duration_ms'], 'operation': item['operation_id']} for item in logs['items']]
     with connect_db(path) as connection:
         last_run = connection.execute("SELECT MAX(occurred_at) FROM activity_logs WHERE event='completed' AND category IN ('manual','automatic')").fetchone()[0]
+        interest_feedback_count = connection.execute(
+            "SELECT COUNT(*) FROM articles WHERE is_read IN (?, ?, ?)",
+            (interest.STATUS_NOT_INTERESTED, interest.STATUS_INTERESTED, interest.STATUS_READ),
+        ).fetchone()[0]
     job = latest_job(path)
     run = (job['id'], job['status'], '', job['origin']) if job else None
     return dict(feeds=[tuple(feed.values()) for feed in list_feeds(path)], run=run, error=params.get('error'), tab=tab,
         selected_timezone=settings['timezone'], timezones=sorted(available_timezones()), database_mb=path.stat().st_size/1_000_000,
         settings=settings, last_updated=display_timestamp(last_run, zone),
         next_update=display_timestamp(settings.get('schedule_next'), zone) if settings['schedule_mode'] != 'disabled' else None,
+        interest_feedback_count=int(interest_feedback_count),
+        interest_min_feedback=interest.MIN_FEEDBACK_FOR_FILTERING,
+        interest_profile_updated_at=display_timestamp(settings.get('interest_profile_updated_at'), zone),
         history=history, categories=CATEGORIES, category=category, page=logs['page'], has_next=logs['has_next'])
 
 
@@ -185,6 +204,98 @@ def update_timezone(path: Path, form: dict[str, str]) -> None:
             next_run = next_occurrence("daily", "60", settings.get("schedule_time", "09:00"), selected_timezone, datetime.now(timezone.utc))
             connection.execute("UPDATE settings SET value = ? WHERE key = 'schedule_next'", (next_run.isoformat(),))
     return
+
+
+def update_interest_settings(path: Path, form: dict[str, object]) -> None:
+    raw_enabled = form.get("enabled", "false")
+    if isinstance(raw_enabled, bool):
+        enabled = raw_enabled
+    elif isinstance(raw_enabled, str) and raw_enabled.strip().lower() in ("true", "false"):
+        enabled = raw_enabled.strip().lower() == "true"
+    else:
+        raise ServiceError("フィルタリングの有効・無効を正しく指定してください。")
+
+    raw_threshold = form.get("threshold", str(interest.DEFAULT_SCORE_THRESHOLD))
+    if isinstance(raw_threshold, bool):
+        raise ServiceError("スキップ閾値は 0〜100 の整数で指定してください。")
+    if isinstance(raw_threshold, int):
+        threshold = raw_threshold
+    else:
+        text = str(raw_threshold).strip()
+        if not text.isascii() or not text.isdecimal():
+            raise ServiceError("スキップ閾値は 0〜100 の整数で指定してください。")
+        threshold = int(text)
+    if not interest.SCORE_MIN <= threshold <= interest.SCORE_MAX:
+        raise ServiceError("スキップ閾値は 0〜100 の整数で指定してください。")
+
+    has_profile = "profile" in form and form["profile"] is not None
+    profile_text = str(form["profile"]).strip() if has_profile else None
+
+    with connect_db(path) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        old = dict(connection.execute("SELECT key, value FROM settings"))
+        before: dict[str, str] = {
+            interest.SETTING_FILTER_ENABLED: old.get(interest.SETTING_FILTER_ENABLED, "false"),
+            interest.SETTING_SCORE_THRESHOLD: old.get(
+                interest.SETTING_SCORE_THRESHOLD, str(interest.DEFAULT_SCORE_THRESHOLD)
+            ),
+        }
+        after: dict[str, str] = {
+            interest.SETTING_FILTER_ENABLED: "true" if enabled else "false",
+            interest.SETTING_SCORE_THRESHOLD: str(threshold),
+        }
+        if has_profile and profile_text is not None:
+            before[interest.SETTING_PROFILE] = old.get(interest.SETTING_PROFILE, "")
+            after[interest.SETTING_PROFILE] = profile_text
+
+        if before == after:
+            return
+
+        updates: dict[str, str] = {
+            interest.SETTING_FILTER_ENABLED: after[interest.SETTING_FILTER_ENABLED],
+            interest.SETTING_SCORE_THRESHOLD: after[interest.SETTING_SCORE_THRESHOLD],
+        }
+        connection.executemany(
+            "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            updates.items(),
+        )
+        if has_profile and profile_text is not None and profile_text != old.get(interest.SETTING_PROFILE, ""):
+            snapshot = interest.collect_feedback(connection)
+            interest.save_interest_profile(
+                connection,
+                profile_text,
+                snapshot.feedback_hash,
+                snapshot.total_count,
+                commit=False,
+            )
+        settings_changed(connection, "興味フィルタリング設定を変更しました。", before, after)
+
+
+def regenerate_interest_profile(path: Path) -> dict[str, object]:
+    with connect_db(path) as connection:
+        old_profile = dict(connection.execute("SELECT key, value FROM settings")).get(interest.SETTING_PROFILE, "")
+        try:
+            result = interest.refresh_interest_profile(connection, force=True)
+        except ValueError as exc:
+            raise ServiceError(str(exc), 400) from exc
+        except requests.RequestException as exc:
+            logging.warning("Failed to regenerate interest profile: %s", exc)
+            raise ServiceError("興味プロファイルの生成に失敗しました。Ollama の接続を確認してください。", 502) from exc
+        if result is None:
+            raise ServiceError("評価済みの記事がないため、興味プロファイルを生成できません。", 400)
+        settings_changed(
+            connection,
+            "興味プロファイルを再生成しました。",
+            {interest.SETTING_PROFILE: old_profile},
+            {interest.SETTING_PROFILE: str(result["profile"])},
+        )
+        connection.commit()
+    return {
+        "ok": True,
+        "profile": result["profile"],
+        "updated_at": result["updated_at"],
+        "feedback_count": result["feedback_count"],
+    }
 
 
 def add_feed(path: Path, form: dict[str, str]) -> None:
@@ -255,7 +366,7 @@ def articles(path: Path, params: dict[str, str]) -> dict[str, object]:
             connection.create_function("publication_timestamp", 1, publication_timestamp, deterministic=True)
             zone = ZoneInfo(configured_timezone(connection))
             available_feeds = connection.execute("SELECT id, url, title FROM feeds ORDER BY id").fetchall()
-            condition = "(a.title LIKE ? ESCAPE '!' OR a.summary LIKE ? ESCAPE '!')"
+            condition = "a.is_skipped = 0 AND (a.title LIKE ? ESCAPE '!' OR a.summary LIKE ? ESCAPE '!')"
             params: list[str | int] = [pattern, pattern]
             if feed_id:
                 condition += " AND a.feed_url = (SELECT url FROM feeds WHERE CAST(id AS TEXT) = ?)"
@@ -276,6 +387,7 @@ def articles(path: Path, params: dict[str, str]) -> dict[str, object]:
             ).fetchone()[0]
             rows = connection.execute(
                 f"""SELECT a.id, a.is_read, a.title, a.url, a.summary, a.model, a.published_at, a.created_at,
+                           a.relevance_score,
                            COALESCE(NULLIF(f.title, ''), a.feed_title, a.feed_url) AS source_title
                     FROM articles a LEFT JOIN feeds f ON f.url = a.feed_url
                     WHERE {condition}
