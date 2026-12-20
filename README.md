@@ -8,7 +8,7 @@ RSS の記事本文を取得し、Ollama で日本語に要約して SQLite に�
 - 登録済みフィードの記事取得と要約、本文・最大3件のタグの保存、Web からの実行・中止と進捗表示（`summarize.py:264-337`、`frontend/templates/feeds.html:45-75`）。
 - 記事一覧のインクリメンタル検索、フィード・タグ・状態別の絞り込み、投稿日時順とページ送り。記事は未読・興味なし・興味あり・読んだの状態を保存（`frontend/app.py:169-240`）。
 - 任意の webhook 通知（`summarize.py:175-182`）。
-- 管理画面の基本設定で表示タイムゾーンと RSS の自動取得（時間間隔または毎日の定時刻）を設定でき、最終・次回時刻とDBファイル容量を確認できます。独立した「ログ」タブで設定変更・手動取得・自動取得の記録と処理時間を確認できます。タイムゾーンの既定は日本時間です（`frontend/app.py:23-45,80-99`）。
+- 管理画面の基本設定で表示タイムゾーン、RSS の自動取得（時間間隔または毎日の定時刻）、および興味フィルタリング（有効/無効・スキップ閾値 0〜100・評価履歴に基づく興味プロファイルの閲覧/編集/手動再生成）を設定でき、最終・次回時刻とDBファイル容量を確認できます。独立した「ログ」タブで設定変更・手動取得・自動取得の記録と処理時間を確認できます。タイムゾーンの既定は日本時間です（`frontend/app.py`、`frontend/services.py`、`interest.py`）。
 
 ## Installation
 
@@ -45,4 +45,4 @@ FastAPIの起動時に専用の取得スレッドを開始し、終了時に停�
 
 閲覧画面Aは `/`、収集・管理画面Bは `/admin` です。`/feeds` は管理画面へリダイレクトします。画面はJinjaテンプレートで描画し、Reactなどは使用しません。HTMLとJSON APIは同じサービス層を利用し、API自身へのHTTP呼び出しは行いません。
 
-JSON APIは `/api/articles`、`/api/articles/{id}/state`、`/api/feeds`、`/api/settings`、`/api/settings/schedule`、`/api/settings/timezone`、`/api/retrievals`、`/api/retrievals/{id}/stop`、`/api/retrievals/progress`、`/api/logs` に分離しています。メソッドと入力形式は `/docs` のOpenAPI画面で確認できます。API・画面とも認証はないため、信頼できるネットワーク内で使用してください。取得処理の並列化や別プロセス化は現在の構成には含めません。
+JSON APIは `/api/articles`、`/api/articles/{id}/state`、`/api/feeds`、`/api/settings`、`/api/settings/schedule`、`/api/settings/timezone`、`/api/settings/interest`、`/api/settings/interest/profile/regenerate`、`/api/retrievals`、`/api/retrievals/{id}/stop`、`/api/retrievals/progress`、`/api/logs` に分離しています。メソッドと入力形式は `/docs` のOpenAPI画面で確認できます。API・画面とも認証はないため、信頼できるネットワーク内で使用してください。取得処理の並列化や別プロセス化は現在の構成には含めません。
