@@ -8,17 +8,17 @@ RSS の記事本文を取得し、Ollama で日本語に要約して SQLite に�
 - 登録済みフィードの記事取得と要約、本文・最大3件のタグの保存、Web からの実行・中止と進捗表示（`summarize.py:264-337`、`frontend/templates/feeds.html:45-75`）。
 - 記事一覧のインクリメンタル検索、フィード・タグ・状態別の絞り込み、投稿日時順とページ送り。記事は未読・興味なし・興味あり・読んだの状態を保存（`frontend/app.py:169-240`）。
 - 任意の webhook 通知（`summarize.py:175-182`）。
-- 管理画面の基本設定で表示タイムゾーンと RSS の自動取得（時間間隔または毎日の定時刻）を設定でき、最終・次回時刻、取得履歴、DBファイル容量を確認できます。タイムゾーンの既定は日本時間です（`frontend/app.py:23-45,80-99`）。
+- 管理画面の基本設定で表示タイムゾーンと RSS の自動取得（時間間隔または毎日の定時刻）を設定でき、最終・次回時刻とDBファイル容量を確認できます。独立した「ログ」タブで設定変更・手動取得・自動取得の記録と処理時間を確認できます。タイムゾーンの既定は日本時間です（`frontend/app.py:23-45,80-99`）。
 
 ## Installation
 
-Python と `frontend/requirements.txt` の依存関係、pytest（テスト用）、利用可能な Ollama と `qwen3.5:4b` が必要です（`frontend/requirements.txt`、`summarize.py:16-17`）。Docker を利用する場合は依存関係がイメージにインストールされます（`frontend/Dockerfile`）。
+Python と `frontend/requirements.txt` の依存関係、pytest と httpx（テスト用）、利用可能な Ollama と `qwen3.5:4b` が必要です（`frontend/requirements.txt`、`summarize.py:16-17`）。Docker を利用する場合は依存関係がイメージにインストールされます（`frontend/Dockerfile`）。
 
 ## Usage
 
-Linux で `docker compose -f frontend/compose.yaml up --build` を実行し、`http://localhost:8000` を開きます。フィード登録ページで URL を追加し、「すぐに実行」を押します。新規 DB にはフィードがなく、自動取得は無効です。自動取得を使う場合は基本設定で有効にします。Compose は自動取得用プロセスも起動します。停止は `docker compose -f frontend/compose.yaml down` です。Compose はホストネットワークを使い、ホストの Ollama に接続します（`frontend/compose.yaml:1-14`）。
+Linux で事前に外部ネットワーク `ollama-net` を作成し、必要に応じて `frontend/.env.example` を `frontend/.env` にコピーして設定したうえで `docker compose -f frontend/compose.yaml up --build` を実行し、`http://localhost:8800` を開きます。フィード登録ページで URL を追加し、「すぐに実行」を押します。新規 DB にはフィードがなく、自動取得は無効です。自動取得を使う場合は基本設定で有効にします。Compose は手動・自動取得を処理するワーカーも起動します。画面の進捗はワーカーのメモリから取得し、DBには保存しません。停止は `docker compose -f frontend/compose.yaml down` です。Compose は外部ネットワーク `ollama-net` 経由で Ollama に接続します（`frontend/compose.yaml`、`frontend/.env.example`）。
 
-CLI では `python summarize.py` を実行します。`-n 5` はフィードごとの取得数を今回の実行に限り上書きし、省略時は各フィードの設定（既定は無制限）を使います。`--ignore-history` は保存済み記事も再要約します（`summarize.py:189-200,231-257`）。
+CLI では `python summarize.py` で取得を予約します。稼働中のAPIへ要求を送信します（`API_URL` の既定は `http://127.0.0.1:8000`）。Docker を使わない場合は `DATABASE_PATH` を設定し、`PYTHONPATH=.:frontend uvicorn app:app --host 0.0.0.0 --port 8000 --workers 1` を起動します。`-n 5` はフィードごとの取得数を今回の実行に限り上書きし、省略時は各フィードの設定（既定は無制限）を使います。`--ignore-history` は保存済み記事も再要約します（`summarize.py:189-200,231-257`）。
 
 テストは pytest と依存関係を用意し、`PYTHONPATH=.:frontend python -m pytest -q frontend/tests` を実行します（`frontend/tests/`）。
 
@@ -31,4 +31,18 @@ Web 画面には認証がありません。接続できる人はフィードの�
 
 ## Configuration
 
-フィード URL と取得数、表示タイムゾーン、自動取得の間隔または定時刻は管理画面で設定します。手動取得は次回の自動取得予定を変更しません。RSS の公開日時は元の値を保持して表示時に変換します。タイムゾーン情報のない既存日時は UTC として扱います（`frontend/app.py:25-44`）。`DATABASE_PATH` と `OLLAMA_URL` は環境変数で設定できます。モデル名と webhook の通知先は `summarize.py` の定数で設定します。通知先が空の場合は送信しません（`summarize.py:16-22,175-182`）。
+フィード URL と取得数、表示タイムゾーン、自動取得の間隔または定時刻は管理画面で設定します。手動取得は次回の自動取得予定を変更しません。RSS の公開日時は元の値を保持して表示時に変換します。タイムゾーン情報のない既存日時は UTC として扱います（`frontend/app.py:25-44`）。`DATABASE_PATH` と `OLLAMA_URL`、Docker Compose のホスト公開アドレス（`BIND_IP`、既定 `127.0.0.1`）は環境変数または `frontend/.env` で設定できます（`frontend/.env.example`）。モデル名と webhook の通知先は `summarize.py` の定数で設定します。通知先が空の場合は送信しません（`summarize.py:16-22,175-182`）。
+
+## ログとワーカーの運用
+
+設定変更と取得の受付・開始・終了は共通の作業ログに記録します。取得の処理時間は待機時間を含まない実測値です。強制終了で計測できなかった時間は未計測、旧履歴の時刻差は推定であることを表示します。進捗表示は3秒ごとの取得で、ワーカー停止時は接続不能を表示します。処理中の外部通信はタイムアウトするまで中止が反映されない場合があります。
+
+更新時は旧 Web・scheduler を停止してから起動してください。既存DBをバックアップし、`docker compose -f frontend/compose.yaml down --remove-orphans` の後に `docker compose -f frontend/compose.yaml up --build` を実行します。初回起動で旧履歴を一度だけ移行し、旧 runs・schedule_events・run_logs テーブルを廃止します。旧バージョンへ戻す場合は停止したうえでバックアップDBも戻してください。
+
+FastAPIの起動時に専用の取得スレッドを開始し、終了時に停止します。進捗はメモリで共有し、Unixソケットや内部HTTP通信は使いません。取得実行の多重起動を防ぐためDBと同じディレクトリにロックファイルを置きます。Uvicornは必ず1ワーカーで起動してください。複数ホスト・ネットワークファイルシステムは対象外です。再起動時、待機中の要求は処理し、実行途中だった要求は中断として記録して自動再試行しません。診断の詳細出力は `LOG_LEVEL=DEBUG` で有効化できます。Compose の診断ログは10MB×3ファイルに制限します。
+
+## Web画面とAPI
+
+閲覧画面Aは `/`、収集・管理画面Bは `/admin` です。`/feeds` は管理画面へリダイレクトします。画面はJinjaテンプレートで描画し、Reactなどは使用しません。HTMLとJSON APIは同じサービス層を利用し、API自身へのHTTP呼び出しは行いません。
+
+JSON APIは `/api/articles`、`/api/articles/{id}/state`、`/api/feeds`、`/api/settings`、`/api/settings/schedule`、`/api/settings/timezone`、`/api/retrievals`、`/api/retrievals/{id}/stop`、`/api/retrievals/progress`、`/api/logs` に分離しています。メソッドと入力形式は `/docs` のOpenAPI画面で確認できます。API・画面とも認証はないため、信頼できるネットワーク内で使用してください。取得処理の並列化や別プロセス化は現在の構成には含めません。

@@ -1,5 +1,5 @@
 # プロジェクト概要
 
-登録済み RSS フィードの記事を取得・抽出し、本文、Ollama による日本語要約と最大3件のタグを SQLite に保存します（`summarize.py:264-337`）。Web 画面はフィード・タイムゾーンと自動取得スケジュールの管理、DB容量表示、実行と中止、ログ表示と記事の検索・フィード・タグ・状態フィルターと状態の保存を提供します（`frontend/app.py:80-88,143-168,171-208`）。スケジューラーは別プロセスで動作し、CLI と Web は共通 DB を利用します（`database.py:6-35`）。
+登録済み RSS フィードの記事を取得・抽出し、本文、Ollama による日本語要約と最大3件のタグを SQLite に保存します（`summarize.py`）。Web 画面は FastAPI と Jinja2 で構築され、記事の検索・フィード・タグ・状態フィルターと状態の保存（`/`）、管理画面の基本設定・フィード設定・作業ログ表示および実行・中止とインメモリ進捗表示（`/admin`）、さらに同じサービス層を共有する JSON API（`/api/*`）を提供します（`frontend/app.py`、`frontend/services.py`）。取得処理とスケジュール判定は FastAPI プロセス内の単一ワーカー（`RetrievalExecutor`）で実行し、CLI も API 経由で取得を予約します（`worker.py`、`scheduler.py`、`summarize.py`）。
 
-Python、feedparser、requests、trafilatura、Flask、Gunicorn、tzdata を使用します。Flask と Gunicorn のバージョンは固定され、その他の依存は固定されていません（`frontend/requirements.txt:1-6`）。
+Python、feedparser、requests、trafilatura、FastAPI、Uvicorn、Jinja2、python-multipart、tzdata を使用します。FastAPI、Uvicorn、Jinja2、python-multipart のバージョンは固定され、その他の依存は固定されていません（`frontend/requirements.txt`）。

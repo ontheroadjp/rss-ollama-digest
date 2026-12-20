@@ -1,0 +1,104 @@
+import sqlite3
+import sys
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app import create_app
+import services
+import summarize
+from worker import RetrievalExecutor
+
+
+@pytest.fixture
+def api(tmp_path):
+    path = tmp_path / 'db'
+    with TestClient(create_app(path, run_executor=False)) as client:
+        yield client, path
+
+
+def test_api_settings_feed_lifecycle_and_logs(api, monkeypatch):
+    client, path = api
+    monkeypatch.setattr(services, 'fetch_feed_title', lambda url: 'Example')
+    assert client.post('/api/feeds', json={'url': 'https://example.test/feed'}).status_code == 201
+    feed = client.get('/api/feeds').json()['items'][0]
+    assert feed['title'] == 'Example'
+    assert client.put(f"/api/feeds/{feed['id']}", json={'title': '変更', 'article_limit': 3}).status_code == 200
+    assert '変更' in client.get('/admin?tab=feeds').text
+    assert client.put('/api/settings/schedule', json={'mode': 'interval', 'interval': 30}).status_code == 200
+    assert client.get('/api/settings').json()['schedule_interval'] == '30'
+    assert client.put('/api/settings/timezone', json={'timezone': 'UTC'}).status_code == 200
+    assert client.delete(f"/api/feeds/{feed['id']}").status_code == 200
+    events = client.get('/api/logs?category=settings').json()['items']
+    assert len(events) == 5
+    assert all(event['category'] == 'settings' for event in events)
+    assert all(event['event'] == 'changed' for event in events)
+    assert '変更' in client.get('/admin?tab=logs').text
+
+
+def test_api_validation_does_not_mutate_data(api):
+    client, path = api
+    assert client.post('/api/feeds', json={'url': 'file:///tmp/feed'}).status_code == 400
+    assert client.put('/api/settings/schedule', json={'mode': 'interval', 'interval': 0}).status_code == 422
+    assert client.put('/api/settings/schedule', json={'mode': 'daily', 'daily_time': '99:00'}).status_code == 400
+    assert client.put('/api/settings/timezone', json={'timezone': '../bad'}).status_code == 400
+    assert client.put('/api/feeds/99', json={'title': 'missing'}).status_code == 404
+    assert client.get('/api/logs?category=bad').status_code == 400
+    assert client.get('/api/logs').json()['items'] == []
+
+
+def test_api_retrieval_conflict_and_stop(api):
+    client, path = api
+    first = client.post('/api/retrievals', json={})
+    assert first.status_code == 202
+    assert client.post('/api/retrievals', json={}).status_code == 409
+    job_id = first.json()['id']
+    assert client.post(f'/api/retrievals/{job_id}/stop').status_code == 202
+    assert client.get('/api/retrievals/progress').json()['job']['status'] == 'stopped'
+    assert client.post('/api/retrievals/999/stop').status_code == 404
+
+
+def test_read_api_and_html_share_data_without_schema_writes(api):
+    client, path = api
+    with sqlite3.connect(path) as connection:
+        connection.execute("INSERT INTO articles(url,title,summary,model,created_at) VALUES ('https://example.test','記事','要約','model','2026-01-01')")
+    original = path.read_bytes()
+    assert client.get('/api/articles').json()['articles'][0]['title'] == '記事'
+    assert '記事' in client.get('/').text
+    assert client.get('/admin?tab=logs').status_code == 200
+    assert client.get('/api/retrievals/progress').status_code == 200
+    assert path.read_bytes() == original
+    assert client.put('/api/articles/1/state', json={'is_read': 2}).status_code == 200
+    assert client.get('/api/articles?status=2').json()['total'] == 1
+    assert client.get('/api/articles?status=0').json()['total'] == 0
+
+
+def test_openapi_documents_json_endpoints(api):
+    client, _ = api
+    paths = client.get('/openapi.json').json()['paths']
+    assert '/api/retrievals' in paths and '/api/logs' in paths
+    assert '/admin' not in paths
+    assert client.get('/docs').status_code == 200
+
+
+def test_cli_only_submits_api_request(monkeypatch):
+    calls = []
+    monkeypatch.setattr(sys, 'argv', ['summarize.py', '-n', '3'])
+    monkeypatch.setattr(summarize.requests, 'post', lambda url, **kw: calls.append((url, kw)) or SimpleNamespace(ok=True, json=lambda: {'id': 1}))
+    summarize.main()
+    assert calls[0][0].endswith('/api/retrievals')
+    assert calls[0][1]['json'] == {'limit': 3, 'ignore_history': False}
+
+
+def test_duplicate_executor_fails_before_recovery(tmp_path):
+    path = tmp_path / 'db'
+    first = RetrievalExecutor(path)
+    second = RetrievalExecutor(path)
+    first.start()
+    try:
+        with pytest.raises(BlockingIOError):
+            second.start()
+        assert first.available
+    finally:
+        first.stop()

@@ -39,25 +39,12 @@ def init_db(path: str | Path) -> sqlite3.Connection:
         conn.execute("ALTER TABLE feeds ADD COLUMN title TEXT NOT NULL DEFAULT ''")
     if "article_limit" not in columns:
         conn.execute("ALTER TABLE feeds ADD COLUMN article_limit INTEGER CHECK (article_limit IS NULL OR article_limit > 0)")
-    conn.execute("""CREATE TABLE IF NOT EXISTS runs (
-        id INTEGER PRIMARY KEY, status TEXT NOT NULL, message TEXT NOT NULL DEFAULT '',
-        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
-    run_columns = {row[1] for row in conn.execute("PRAGMA table_info(runs)")}
-    if "finished_at" not in run_columns:
-        conn.execute("ALTER TABLE runs ADD COLUMN finished_at TEXT")
-    if "origin" not in run_columns:
-        conn.execute("ALTER TABLE runs ADD COLUMN origin TEXT NOT NULL DEFAULT 'manual'")
-    if "started_at" not in run_columns:
-        conn.execute("ALTER TABLE runs ADD COLUMN started_at TEXT")
-    if "processed_count" not in run_columns:
-        conn.execute("ALTER TABLE runs ADD COLUMN processed_count INTEGER")
-    if "fetched_count" not in run_columns:
-        conn.execute("ALTER TABLE runs ADD COLUMN fetched_count INTEGER")
-    conn.execute("CREATE TABLE IF NOT EXISTS schedule_events (id INTEGER PRIMARY KEY, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, message TEXT NOT NULL)")
-    conn.execute("DROP INDEX IF EXISTS one_active_run")
-    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS one_active_run_v2 ON runs ((1)) WHERE status IN ('queued', 'running', 'stopping')")
-    conn.execute("""CREATE TABLE IF NOT EXISTS run_logs (
-        id INTEGER PRIMARY KEY, run_id INTEGER NOT NULL, line TEXT NOT NULL,
-        FOREIGN KEY (run_id) REFERENCES runs(id))""")
+    from activity import migrate_activity
+    migrate_activity(conn)
     conn.commit()
     return conn
+
+
+def connect_db(path: str | Path) -> sqlite3.Connection:
+    """Open an initialized database without running schema migrations."""
+    return sqlite3.connect(f'{Path(path).resolve().as_uri()}?mode=rw', uri=True, timeout=30)

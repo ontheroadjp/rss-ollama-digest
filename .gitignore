@@ -9,5 +9,7 @@ CLAUDE.md
 AGENTS.md
 /summaries.db
 /summaries.db-*
+/summaries.worker.lock
 __pycache__/
 .pytest_cache/
+.env
