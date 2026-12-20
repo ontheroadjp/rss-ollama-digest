@@ -3,13 +3,16 @@ services:
     build:
       context: ..
       dockerfile: frontend/Dockerfile
-    network_mode: host
+    restart: unless-stopped
+    container_name: rss-news-ollama
+    ports:
+      - "${BIND_IP:-127.0.0.1}:8800:8800"
     volumes:
       - ..:/data
     user: "${UID:-1000}:${GID:-1000}"
     environment:
       DATABASE_PATH: /data/summaries.db
-      OLLAMA_URL: ${OLLAMA_URL:-http://127.0.0.1:11434/api/generate}
+      OLLAMA_URL: ${OLLAMA_URL:-http://ollama:11434/api/generate}
     logging:
       driver: local
       options:
@@ -18,3 +21,9 @@ services:
     read_only: true
     tmpfs:
       - /tmp
+    networks:
+      - ollama-net
+
+networks:
+  ollama-net:
+    external: true

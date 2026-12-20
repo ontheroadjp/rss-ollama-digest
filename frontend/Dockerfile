@@ -8,5 +8,5 @@ COPY frontend/templates ./frontend/templates
 COPY frontend/static ./frontend/static
 WORKDIR /app/frontend
 ENV PYTHONPATH=/app
-EXPOSE 8000
-CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
+EXPOSE 8800
+CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8800", "--workers", "1"]

@@ -12,3 +12,4 @@ AGENTS.md
 /summaries.worker.lock
 __pycache__/
 .pytest_cache/
+.env
