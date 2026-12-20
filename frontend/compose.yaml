@@ -10,10 +10,11 @@ services:
     environment:
       DATABASE_PATH: /data/summaries.db
       OLLAMA_URL: ${OLLAMA_URL:-http://127.0.0.1:11434/api/generate}
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "3"
     read_only: true
     tmpfs:
       - /tmp
-  scheduler:
-    extends:
-      service: frontend
-    command: ["python", "../scheduler.py"]
