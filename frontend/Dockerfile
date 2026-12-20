@@ -2,7 +2,7 @@ FROM python:3.13-slim
 WORKDIR /app
 COPY frontend/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY database.py activity.py jobs.py progress.py worker.py summarize.py scheduler.py ./
+COPY database.py activity.py jobs.py progress.py worker.py summarize.py scheduler.py interest.py ./
 COPY frontend/app.py frontend/services.py ./frontend/
 COPY frontend/templates ./frontend/templates
 COPY frontend/static ./frontend/static
