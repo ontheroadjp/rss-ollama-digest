@@ -13,3 +13,8 @@ AGENTS.md
 __pycache__/
 .pytest_cache/
 .env
+.claude/commands/
+.claude/hooks/
+.claude/scripts/
+.claude/skills/
+.claude/templates/
