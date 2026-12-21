@@ -321,3 +321,31 @@ def test_api_skipped_articles_error_handling(api, monkeypatch):
     assert failed.status_code == 502
     with sqlite3.connect(path) as connection:
         assert connection.execute('SELECT is_skipped, is_read, summary FROM articles WHERE id = ?', (rows['Fail'],)).fetchone() == (1, 0, '')
+
+
+def test_api_state_updates_record_and_clear_evaluated_at(api):
+    client, path = api
+    with sqlite3.connect(path) as connection:
+        cursor = connection.execute(
+            "INSERT INTO articles(url, title, summary, model, created_at, is_skipped) VALUES ('https://example.test/eval', 'Eval', '要約', 'm', '2026-11-12T00:00:00Z', 0)"
+        )
+        article_id = int(cursor.lastrowid)
+        skip_cursor = connection.execute(
+            "INSERT INTO articles(url, title, summary, model, created_at, is_skipped) VALUES ('https://example.test/skip-eval', 'SkipEval', '', 'm', '2026-11-12T00:00:00Z', 1)"
+        )
+        skip_id = int(skip_cursor.lastrowid)
+
+    assert client.put(f'/api/articles/{article_id}/state', json={'is_read': 2}).status_code == 200
+    with sqlite3.connect(path) as connection:
+        evaluated_at = connection.execute('SELECT evaluated_at FROM articles WHERE id = ?', (article_id,)).fetchone()[0]
+    assert evaluated_at is not None
+
+    assert client.put(f'/api/articles/{article_id}/state', json={'is_read': 0}).status_code == 200
+    with sqlite3.connect(path) as connection:
+        cleared = connection.execute('SELECT evaluated_at FROM articles WHERE id = ?', (article_id,)).fetchone()[0]
+    assert cleared is None
+
+    assert client.put(f'/api/skipped-articles/{skip_id}/state', json={'is_read': 1}).status_code == 200
+    with sqlite3.connect(path) as connection:
+        skip_evaluated_at = connection.execute('SELECT evaluated_at FROM articles WHERE id = ?', (skip_id,)).fetchone()[0]
+    assert skip_evaluated_at is not None
