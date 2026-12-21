@@ -10,3 +10,8 @@
 ## 統合ポイント
 - `summarize.py`: 取得開始前の自動プロファイル更新と各記事の事前スコアリングから呼び出される。
 - `frontend/services.py`: 管理画面・API からの設定参照、手動編集時のハッシュ同期、手動再生成から呼び出される。
+
+## 変更履歴（git log より自動生成）
+
+- 5a7d6a8 feat(#27): add monthly period cache, time-decayed weighting, and calibrated scoring
+- 15918c7 feat(#16): add LLM interest profile generation and pre-summarization article scoring (#20)

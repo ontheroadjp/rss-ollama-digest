@@ -12,7 +12,8 @@ HTML 画面と JSON API で共有するビジネスロジック（記事一覧�
 
 ## 変更履歴（git log より自動生成）
 
-- 831c9d4 feat(#18): add skipped articles page with feedback controls and on-demand promotion
+- 5a7d6a8 feat(#27): add monthly period cache, time-decayed weighting, and calibrated scoring
+- 1824ae7 feat(#18): add skipped articles page with feedback controls and on-demand promotion (#22)
 - 4dfa1fc feat(#17): add three-mode article sorting and score display (#21)
 - 15918c7 feat(#16): add LLM interest profile generation and pre-summarization article scoring (#20)
 - cf1cbfa feat(#14): separate retrieval control, activity logs and live progress (#19)
