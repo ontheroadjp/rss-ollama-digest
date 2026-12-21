@@ -366,7 +366,9 @@ def test_sort_selector_score_display_and_persistence(client):
     assert page.index('記事 1 ↗') < page.index('記事 2 ↗') < page.index('記事 22 ↗')
     assert 'おすすめ度 95' in page
     assert 'おすすめ度 0' in page
+    assert 'おすすめ度 未採点' in page
     assert page.count('class="score-badge"') == 2
+    assert page.count('class="score-badge score-badge-unscored"') == 18
     assert f'sort=score&amp;tag={tag_id}' in page
     assert 'sort=score&amp;page=2' in page
     assert '<input type="hidden" name="sort" value="score">' in page
@@ -394,8 +396,15 @@ def test_sort_selector_score_display_and_persistence(client):
 def test_skipped_page_navigation_listing_and_form_actions(client, monkeypatch):
     import summarize
 
-    assert 'スキップ済み記事' in client.get('/').text
-    assert 'スキップ済み記事' in client.get('/admin').text
+    reader_home = client.get('/').text
+    assert 'class="settings-tabs"' in reader_home
+    assert 'tab=skipped' in reader_home
+    assert 'スキップ済み記事' in reader_home
+    assert 'tab=skipped' in client.get('/admin').text
+
+    redirect = client.get('/skipped?status=1', follow_redirects=False)
+    assert redirect.status_code == 307
+    assert redirect.headers['location'] == '/?tab=skipped&status=1'
 
     with sqlite3.connect(browser.DB_PATH) as connection:
         connection.execute("INSERT INTO feeds (url, title) VALUES ('https://example.test/rss', 'Tech Feed')")
@@ -410,7 +419,7 @@ def test_skipped_page_navigation_listing_and_form_actions(client, monkeypatch):
                WHERE id = 21"""
         )
 
-    page = client.get('/skipped').text
+    page = client.get('/?tab=skipped').text
     assert '2 件のスキップ済み記事' in page
     assert '記事 22 ↗' in page
     assert 'おすすめ度 22' in page
@@ -420,7 +429,10 @@ def test_skipped_page_navigation_listing_and_form_actions(client, monkeypatch):
 
     # Form submission: mark id=21 as not interested (no summarization)
     monkeypatch.setattr(summarize, 'fetch_and_summarize_article', lambda *args, **kwargs: pytest.fail('must not summarize'))
-    after_mark = client.post('/skipped/21/state', data={'is_read': '1', 'feed': '', 'status': '0', 'page': '1'}, follow_redirects=True).text
+    mark_response = client.post('/skipped/21/state', data={'is_read': '1', 'feed': '', 'status': '0', 'page': '1'}, follow_redirects=False)
+    assert mark_response.status_code == 303
+    assert 'tab=skipped' in mark_response.headers['location']
+    after_mark = client.get(mark_response.headers['location']).text
     assert '1 件のスキップ済み記事' in after_mark
     assert '記事 21' not in after_mark
 
@@ -440,6 +452,16 @@ def test_skipped_page_navigation_listing_and_form_actions(client, monkeypatch):
 def test_skipped_page_missing_database_returns_503(tmp_path, monkeypatch):
     path = tmp_path / 'missing.db'
     monkeypatch.setattr(browser, 'DB_PATH', path)
-    response = TestClient(browser.create_app(path, run_executor=False)).get('/skipped')
-    assert response.status_code == 503
+    app_client = TestClient(browser.create_app(path, run_executor=False))
+    assert app_client.get('/?tab=skipped').status_code == 503
+    assert app_client.get('/skipped').status_code == 503
     assert not path.exists()
+
+
+def test_interest_settings_form_layout_and_styles(client):
+    admin_page = client.get('/admin?tab=basic').text
+    assert 'id="interest-profile" name="profile" rows="10"' in admin_page
+    css = client.get('/static/style.css').text
+    assert '.interest-settings input { flex: none;' in css
+    assert '.interest-settings textarea {' in css and 'min-height: 14rem;' in css
+    assert '.score-badge-unscored {' in css
