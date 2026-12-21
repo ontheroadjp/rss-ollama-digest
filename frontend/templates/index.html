@@ -3,12 +3,57 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>記事の要約</title>
+  <title>{% if tab == 'skipped' %}スキップ済み記事 - 記事の要約{% else %}記事の要約{% endif %}</title>
   <link rel="stylesheet" href="{{ url_for('static', path='style.css') }}">
 </head>
 <body>
   <main>
-    <header><div class="header-links"><a href="{{ url_for('skipped_articles') }}">スキップ済み記事</a><a href="{{ url_for('feeds') }}">管理画面</a></div><p class="eyebrow">RSS OLLAMA DIGEST</p><h1>記事の要約</h1><p>保存されたニュースを、まとめて確認。</p></header>
+    <header><div class="header-links"><a href="{{ url_for('feeds') }}">管理画面</a></div><p class="eyebrow">RSS OLLAMA DIGEST</p><h1>記事の要約</h1><p>保存されたニュースを、まとめて確認。</p></header>
+    <nav class="settings-tabs" aria-label="記事一覧の切り替え">
+      <a href="{{ url_for('index') }}" {% if tab != 'skipped' %}aria-current="page"{% endif %}>記事一覧</a>
+      <a href="{{ url_for('index').include_query_params(tab='skipped') }}" {% if tab == 'skipped' %}aria-current="page"{% endif %}>スキップ済み記事</a>
+    </nav>
+    {% if tab == 'skipped' %}
+    {% if error_message %}<p class="message" role="alert">{{ error_message }}</p>{% endif %}
+    <form action="{{ url_for('index') }}" method="get" role="search">
+      <input type="hidden" name="tab" value="skipped">
+      <label class="sr-only" for="feed">フィードを選択</label>
+      <select id="feed" name="feed">
+        <option value="">すべてのフィード</option>
+        {% for feed in feeds %}<option value="{{ feed.id }}" {% if feed_id == feed.id|string %}selected{% endif %}>{{ feed.title or feed.url }}</option>{% endfor %}
+      </select>
+      <label class="sr-only" for="status">記事の状態</label>
+      <select id="status" name="status">{% for value, label in [("0", "未確認"), ("all", "すべて"), ("1", "興味なし"), ("3", "既読")] %}<option value="{{ value }}" {% if status == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+      <noscript><button type="submit">表示</button></noscript>
+    </form>
+    <div id="results">
+    {% if error %}
+      <p class="message" role="alert">データベースを読み込めません。summaries.db とアクセス権を確認してください。</p>
+    {% else %}
+      <p class="count"><span id="article-count" data-count="{{ total }}">{{ total }} 件のスキップ済み記事</span></p>
+      {% for article in articles %}
+      <article>
+        <div class="meta"><span>{{ article.published_at or '公開日時なし' }}</span>{% if article.relevance_score is not none %}<span class="score-badge">おすすめ度 {{ article.relevance_score }}</span>{% else %}<span class="score-badge score-badge-unscored">おすすめ度 未採点</span>{% endif %}</div>
+        <h2>{% if article.safe_url %}<a href="{{ article.safe_url }}" target="_blank" rel="noopener noreferrer">{{ article.title }} ↗</a>{% else %}{{ article.title }}{% endif %}</h2>
+        <p class="feed-name">{{ article.source_title or 'フィード不明' }}</p>
+        <p class="saved">スキップ日時 {{ article.created_at }}</p>
+        <form class="read-form skipped-form" data-article-id="{{ article.id }}" method="post" action="{{ url_for('update_skipped_article_state', article_id=article.id) }}">
+          <input type="hidden" name="feed" value="{{ feed_id }}"><input type="hidden" name="status" value="{{ status }}"><input type="hidden" name="page" value="{{ page }}">
+          <button type="submit" name="is_read" value="1" {% if article.is_read == 1 %}aria-pressed="true"{% endif %}>興味なし</button>
+          <button type="submit" name="is_read" value="3" {% if article.is_read == 3 %}aria-pressed="true"{% endif %}>既読</button>
+          <button type="submit" name="is_read" value="2">興味あり（要約する）</button>
+        </form>
+        <p class="promote-status" role="status" aria-live="polite" hidden></p>
+      </article>
+      {% else %}<p class="message">{% if total %}このページにスキップ済み記事はありません。{% elif feed_id or status != '0' %}一致するスキップ済み記事はありません。{% else %}スキップされた記事はありません。{% endif %}</p>{% endfor %}
+      <nav aria-label="ページ移動">
+        {% if page > 1 %}<a href="{{ url_for('index').include_query_params(tab='skipped', feed=feed_id, status=status, page=page-1) }}">← 前へ</a>{% endif %}
+        <span>{{ page }} ページ</span>
+        {% if page * page_size < total %}<a href="{{ url_for('index').include_query_params(tab='skipped', feed=feed_id, status=status, page=page+1) }}">次へ →</a>{% endif %}
+      </nav>
+    {% endif %}
+    </div>
+    {% else %}
     <form action="/" method="get" role="search">
       <label class="sr-only" for="q">タイトルや要約を検索</label>
       <input id="q" name="q" value="{{ query }}" placeholder="タイトルや要約を検索">
@@ -30,7 +75,7 @@
       <p class="count"><span id="article-count" data-count="{{ total }}">{{ total }} 件の記事</span>{% if query %} · 「{{ query }}」の検索結果{% endif %}</p>
       {% for article in articles %}
       <article>
-        <div class="meta"><span>{{ article.published_at or '公開日時なし' }}</span><span>{{ article.model }}</span>{% if article.relevance_score is not none %}<span class="score-badge">おすすめ度 {{ article.relevance_score }}</span>{% endif %}</div>
+        <div class="meta"><span>{{ article.published_at or '公開日時なし' }}</span><span>{{ article.model }}</span>{% if article.relevance_score is not none %}<span class="score-badge">おすすめ度 {{ article.relevance_score }}</span>{% else %}<span class="score-badge score-badge-unscored">おすすめ度 未採点</span>{% endif %}</div>
         <h2>{% if article.safe_url %}<a href="{{ article.safe_url }}" target="_blank" rel="noopener noreferrer">{{ article.title }} ↗</a>{% else %}{{ article.title }}{% endif %}</h2>
         <p class="feed-name">{{ article.source_title or 'フィード不明' }}</p>
         <p class="summary">{{ article.summary }}</p>
@@ -49,7 +94,85 @@
       </nav>
     {% endif %}
     </div>
+    {% endif %}
   </main>
+  {% if tab == 'skipped' %}
+  <script>
+    const filterForm = document.querySelector('form[role="search"]');
+    let filterRequest;
+    async function updateResults() {
+      if (filterRequest) filterRequest.abort();
+      const controller = new AbortController();
+      filterRequest = controller;
+      const url = new URL(filterForm.action);
+      url.search = new URLSearchParams(new FormData(filterForm)).toString();
+      try {
+        const response = await fetch(url, { signal: controller.signal });
+        if (!response.ok) throw new Error('load failed');
+        const html = await response.text();
+        if (filterRequest !== controller) return;
+        const page = new DOMParser().parseFromString(html, 'text/html');
+        document.getElementById('results').innerHTML = page.getElementById('results').innerHTML;
+        history.replaceState(null, '', url);
+      } catch (error) {
+        if (error.name !== 'AbortError') alert('スキップ済み記事を読み込めませんでした。もう一度お試しください。');
+      }
+    }
+    document.getElementById('feed').addEventListener('change', updateResults);
+    document.getElementById('status').addEventListener('change', updateResults);
+    filterForm.addEventListener('submit', event => { event.preventDefault(); updateResults(); });
+    document.addEventListener('submit', async event => {
+      const form = event.target;
+      if (!form.matches('.skipped-form')) return;
+      event.preventDefault();
+      const button = event.submitter;
+      const buttons = form.querySelectorAll('button');
+      const article = form.closest('article');
+      const statusText = article.querySelector('.promote-status');
+      buttons.forEach(item => item.disabled = true);
+      if (button.value === '2' && statusText) {
+        statusText.textContent = '本文を取得して要約中...';
+        statusText.hidden = false;
+      }
+      try {
+        const articleId = form.dataset.articleId;
+        const response = await fetch(`/api/skipped-articles/${articleId}/state`, {
+          method: 'PUT',
+          body: JSON.stringify({ is_read: Number(button.value) }),
+          headers: { 'Content-Type': 'application/json' },
+        });
+        if (!response.ok) {
+          let message = '記事の状態を保存できませんでした。もう一度お試しください。';
+          try {
+            const payload = await response.json();
+            if (payload && payload.detail) message = payload.detail;
+          } catch (_) {
+            // Fall back to default message when error body is not JSON.
+          }
+          throw new Error(message);
+        }
+        const payload = await response.json();
+        if (payload.promoted || (form.elements.status.value !== 'all' && form.elements.status.value !== button.value)) {
+          const height = article.getBoundingClientRect().height + parseFloat(getComputedStyle(article).marginBottom);
+          const above = article.getBoundingClientRect().bottom <= 0;
+          const count = document.getElementById('article-count');
+          count.dataset.count = Math.max(0, Number(count.dataset.count) - 1);
+          count.textContent = `${count.dataset.count} 件のスキップ済み記事`;
+          article.remove();
+          if (above) window.scrollBy(0, -height);
+        } else {
+          buttons.forEach(item => item.setAttribute('aria-pressed', item === button ? 'true' : 'false'));
+          if (statusText) statusText.hidden = true;
+        }
+      } catch (error) {
+        if (statusText) statusText.hidden = true;
+        alert(error.message || '記事の状態を保存できませんでした。もう一度お試しください。');
+      } finally {
+        buttons.forEach(item => item.disabled = false);
+      }
+    });
+  </script>
+  {% else %}
   <script>
     const searchForm = document.querySelector('form[role="search"]');
     const searchInput = document.getElementById('q');
@@ -89,7 +212,7 @@
     searchForm.addEventListener('submit', event => { event.preventDefault(); clearTimeout(searchTimer); updateResults(); });
     document.addEventListener('submit', async event => {
         const form = event.target;
-        if (!form.matches('.read-form')) return;
+        if (!form.matches('.read-form') || form.matches('.skipped-form')) return;
         event.preventDefault();
         const button = event.submitter;
         const buttons = form.querySelectorAll('button');
@@ -128,5 +251,6 @@
         }
     });
   </script>
+  {% endif %}
 </body>
 </html>
