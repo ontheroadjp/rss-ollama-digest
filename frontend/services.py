@@ -452,8 +452,16 @@ def articles(path: Path, params: dict[str, str]) -> dict[str, object]:
 def update_read_status(path: Path, article_id: int, status: int) -> None:
     if status not in (0, 1, 2, 3):
         raise ServiceError('有効な記事状態を指定してください。')
+    evaluated_at = (
+        datetime.now(timezone.utc).isoformat(timespec='seconds')
+        if status in SKIPPED_FEEDBACK_STATUSES
+        else None
+    )
     with connect_db(path) as connection:
-        cursor = connection.execute('UPDATE articles SET is_read=? WHERE id=?', (status, article_id))
+        cursor = connection.execute(
+            'UPDATE articles SET is_read = ?, evaluated_at = ? WHERE id = ?',
+            (status, evaluated_at, article_id),
+        )
         if cursor.rowcount != 1:
             raise ServiceError('記事がありません。', 404)
 
@@ -534,9 +542,10 @@ def update_skipped_article_state(path: Path, article_id: int, status: int) -> di
         if is_skipped != 1:
             raise ServiceError('この記事はスキップ済みではありません。', 409)
         if status in (interest.STATUS_NOT_INTERESTED, interest.STATUS_READ):
+            evaluated_at = datetime.now(timezone.utc).isoformat(timespec='seconds')
             cursor = connection.execute(
-                "UPDATE articles SET is_read = ? WHERE id = ? AND is_skipped = 1",
-                (status, article_id),
+                "UPDATE articles SET is_read = ?, evaluated_at = ? WHERE id = ? AND is_skipped = 1",
+                (status, evaluated_at, article_id),
             )
             if cursor.rowcount != 1:
                 raise ServiceError('記事の状態を更新できませんでした。', 409)
@@ -575,11 +584,12 @@ def update_skipped_article_state(path: Path, article_id: int, status: int) -> di
             raise ServiceError('記事がありません。', 404)
         if int(current[0]) != 1:
             raise ServiceError('この記事はスキップ済みではありません。', 409)
+        evaluated_at = datetime.now(timezone.utc).isoformat(timespec='seconds')
         connection.execute(
             """UPDATE articles
-               SET summary = ?, body = ?, model = ?, is_skipped = 0, is_read = ?
+               SET summary = ?, body = ?, model = ?, is_skipped = 0, is_read = ?, evaluated_at = ?
                WHERE id = ?""",
-            (summary, body, model, interest.STATUS_INTERESTED, article_id),
+            (summary, body, model, interest.STATUS_INTERESTED, evaluated_at, article_id),
         )
         connection.execute("DELETE FROM article_tags WHERE article_id = ?", (article_id,))
         for tag in tags:
