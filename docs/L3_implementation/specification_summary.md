@@ -10,7 +10,7 @@
 
 CLI（`python summarize.py`）は稼働中の API へ `POST /api/retrievals` を送信して取得を予約します。`-n` はフィードごとの設定を上書きし、`--ignore-history` は保存済み記事を再処理します（`summarize.py`）。
 
-Web（FastAPI + Jinja2）は閲覧画面 `/`、スキップ済み記事画面 `/skipped`、管理画面 `/admin`（基本設定・フィード設定・ログタブ、`/feeds` は `/admin` へリダイレクト）、および共通サービス層（`frontend/services.py`）を使う JSON API `/api/*` を提供します。閲覧画面と `/api/articles` は `sort` パラメータによる 3 モード並び替え（`newest`・`score`・`newest_score`、既定 `newest`）と、採点済み記事のおすすめ度スコア表示に対応し、未採点記事（`relevance_score IS NULL`）も全モードで決定的に並び替えます。スキップ済み記事画面と `/api/skipped-articles` は `is_skipped = 1` の記事をスコア・元リンク付きで一覧表示し、`PUT /api/skipped-articles/{article_id}/state`（および `POST /skipped/{article_id}/state`）で `1`（興味なし）・`3`（既読）の状態保存（要約なし、興味プロファイルに反映）および `2`（興味あり）のオンデマンド本文取得・要約・タグ生成による通常記事への昇格を行います。進捗表示は `frontend/static/progress.js` が 3 秒ごとに `/api/retrievals/progress` を取得し、ワーカー停止時は接続不能を表示します。表示タイムゾーンの既定は `Asia/Tokyo` です。
+Web（FastAPI + Jinja2）は閲覧画面 `/`（記事一覧タブ・スキップ済み記事タブ `/?tab=skipped`、`/skipped` は `/?tab=skipped` へ 307 リダイレクト）、管理画面 `/admin`（基本設定・フィード設定・ログタブ、`/feeds` は `/admin` へリダイレクト）、および共通サービス層（`frontend/services.py`）を使う JSON API `/api/*` を提供します。閲覧画面と `/api/articles` は `sort` パラメータによる 3 モード並び替え（`newest`・`score`・`newest_score`、既定 `newest`）と、おすすめ度スコア表示（採点済みは `おすすめ度 <score>`、未採点は `おすすめ度 未採点`）に対応し、未採点記事（`relevance_score IS NULL`）も全モードで決定的に並び替えます。スキップ済み記事タブと `/api/skipped-articles` は `is_skipped = 1` の記事をスコア・元リンク付きで一覧表示し、`PUT /api/skipped-articles/{article_id}/state`（および `POST /skipped/{article_id}/state`）で `1`（興味なし）・`3`（既読）の状態保存（要約なし、興味プロファイルに反映）および `2`（興味あり）のオンデマンド本文取得・要約・タグ生成による通常記事への昇格を行います。進捗表示は `frontend/static/progress.js` が 3 秒ごとに `/api/retrievals/progress` を取得し、ワーカー停止時は接続不能を表示します。表示タイムゾーンの既定は `Asia/Tokyo` です。
 
 ## 未確認
 

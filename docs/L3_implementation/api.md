@@ -3,10 +3,10 @@
 HTML 画面と JSON API はどちらも `frontend/services.py` の共通サービス層を呼び出します（`frontend/app.py`）。
 
 ## HTML 画面・フォーム
-- `GET /`: 設定されたタイムゾーンで記事日時を表示し、`q`、`feed`、`tag`、`status`、`page` で検索、絞り込み、ページ移動を行います。
+- `GET /`: 設定されたタイムゾーンで記事日時を表示し、記事一覧タブ（既定：`q`、`feed`、`tag`、`status`、`sort`、`page`）およびスキップ済み記事タブ（`tab=skipped`：`feed`、`status`、`page`）を切り替えます。
 - `POST /articles/{article_id}/read`: `is_read`（1、2、3）を保存します。
-- `GET /skipped`: スキップ済み記事（`is_skipped = 1`）を `feed`、`status`（`0` / `all` / `1` / `3`）、`page` で絞り込み表示します。
-- `POST /skipped/{article_id}/state`: スキップ済み記事のフィードバックを保存します（`1`・`3` は状態更新のみ、`2` は本文取得・要約・タグ生成して通常記事へ昇格）。
+- `GET /skipped`: クエリパラメータを引き継いで `/?tab=skipped` へ 307 リダイレクトします。
+- `POST /skipped/{article_id}/state`: スキップ済み記事のフィードバックを保存します（`1`・`3` は状態更新のみ、`2` は本文取得・要約・タグ生成して通常記事へ昇格）。処理後は `/?tab=skipped` へ 303 リダイレクトします。
 - `GET /admin`: 管理画面。`tab=basic`（既定）、`tab=feeds`（フィード設定と実行・進捗表示）、`tab=logs`（作業ログ一覧・区分フィルター）を表示します。
 - `GET /feeds`: `/admin` へリダイレクトします。
 - `POST /admin/settings/schedule`、`POST /admin/settings/timezone`、`POST /admin/settings/interest`、`POST /admin/settings/interest/regenerate`: 自動取得スケジュール・表示タイムゾーン・興味フィルタリング設定（ON/OFF・閾値・プロファイル手動編集）の保存および興味プロファイルの手動再生成を行います。

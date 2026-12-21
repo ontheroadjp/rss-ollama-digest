@@ -7,7 +7,8 @@
 
 ## 変更履歴（git log より自動生成）
 
-- 831c9d4 feat(#18): add skipped articles page with feedback controls and on-demand promotion
+- bf8527e feat(#25): integrate skipped tab, unscored badge, and interest form layout
+- 1824ae7 feat(#18): add skipped articles page with feedback controls and on-demand promotion (#22)
 - 4dfa1fc feat(#17): add three-mode article sorting and score display (#21)
 - cf1cbfa feat(#14): separate retrieval control, activity logs and live progress (#19)
 - 5bbfdc1 feat(#10): add article status and normalized tags (#11)
