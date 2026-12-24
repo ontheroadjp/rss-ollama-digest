@@ -20,7 +20,7 @@ Python と `frontend/requirements.txt` の依存関係、pytest と httpx（テ�
 
 Linux で事前に外部ネットワーク `ollama-net` を作成し、必要に応じて `frontend/.env.example` を `frontend/.env` にコピーして設定したうえで `docker compose -f frontend/compose.yaml up --build` を実行し、`http://localhost:8800` を開きます。フィード登録ページで URL を追加し、「すぐに実行」を押します。新規 DB にはフィードがなく、自動取得は無効です。自動取得を使う場合は基本設定で有効にします。Compose は手動・自動取得を処理するワーカーも起動します。画面の進捗はワーカーのメモリから取得し、DBには保存しません。停止は `docker compose -f frontend/compose.yaml down` です。Compose は外部ネットワーク `ollama-net` 経由で Ollama に接続します（`frontend/compose.yaml`、`frontend/.env.example`）。
 
-CLI では `python summarize.py` で取得を予約します。稼働中のAPIへ要求を送信します（`API_URL` の既定は `http://127.0.0.1:8000`）。Docker を使わない場合は `DATABASE_PATH` を設定し、`PYTHONPATH=.:frontend uvicorn app:app --host 0.0.0.0 --port 8000 --workers 1` を起動します。`-n 5` はフィードごとの取得数を今回の実行に限り上書きし、省略時は各フィードの設定（既定は無制限）を使います。`--ignore-history` は保存済み記事も再要約します（`summarize.py:189-200,231-257`）。
+CLI では `python summarize.py` で取得を予約します。稼働中のAPIへ要求を送信します（`API_URL` の既定は `http://127.0.0.1:8000`）。Docker を使わない場合は `DATABASE_PATH` を設定し、`PYTHONPATH=.:frontend uvicorn app:app --host 0.0.0.0 --port 8000 --workers 1` を起動します。`-n 5` はフィードごとの取得数を今回の実行に限り上書きし、省略時は各フィードの設定（既定は無制限）を使います。`--ignore-history` はAI要約がオンの場合に保存済み記事も再要約します。オフでは保存済み記事を保護し、新規記事だけ取得します。
 
 テストは pytest と依存関係を用意し、`PYTHONPATH=.:frontend python -m pytest -q frontend/tests` を実行します（`frontend/tests/`）。
 

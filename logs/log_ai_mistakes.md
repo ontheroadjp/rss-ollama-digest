@@ -69,3 +69,18 @@ impact: フォーム項目名を変更して再検証
 preventable_by: none
 improvement: feeds.html の要約設定に専用の項目名を使用した。
 status: addressed(#30)
+
+### 2026-12-24-02 履歴無視取得時の既存要約保護
+date: 2026-12-24
+agent: 親
+workflow: task
+step: Phase 3
+issue_pr: #30 / PR #31
+category: wrong_assumption
+detected_by: reviewer
+what_happened: オフ時の履歴無視取得で既存要約とタグを上書きする処理が残った。
+root_cause: 文脈不足
+impact: 履歴判定とテストを修正
+preventable_by: none
+improvement: summarize.py で要約オフ時は履歴無視を無効化し、混在データで検証する。
+status: addressed(#30)

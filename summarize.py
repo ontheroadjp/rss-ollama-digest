@@ -244,7 +244,7 @@ def retrieve(path: Path, options: dict[str, object], progress: Callable[..., Non
     conn = connect_db(path)
     try:
         if args.ignore_history:
-            log("[INFO] Test mode: Will overwrite existing records in DB.")
+            log("[INFO] History override applies only when AI summaries are enabled.")
 
         feeds = conn.execute("SELECT id, url, title, article_limit FROM feeds ORDER BY id").fetchall()
         entries = []
@@ -321,7 +321,10 @@ def retrieve(path: Path, options: dict[str, object], progress: Callable[..., Non
                 continue
 
             # Pre-check in SQLite BEFORE downloading the article page
-            if not args.ignore_history and is_already_processed(conn, url, feed_url, guid):
+            # Never overwrite saved summaries with empty values while generation is paused.
+            enabled = summary_enabled(conn)
+            overwrite = args.ignore_history and enabled
+            if not overwrite and is_already_processed(conn, url, feed_url, guid):
                 log(f"[SKIP] Already in DB ({idx}/{total_entries}): {title}")
                 continue
 
@@ -346,7 +349,7 @@ def retrieve(path: Path, options: dict[str, object], progress: Callable[..., Non
                         feed_url=feed_url,
                         feed_title=feed_title,
                         relevance_score=relevance_score,
-                        overwrite=args.ignore_history,
+                        overwrite=overwrite,
                         guid=guid,
                     )
                     skipped_count += 1
@@ -388,7 +391,6 @@ def retrieve(path: Path, options: dict[str, object], progress: Callable[..., Non
             target_len = min(len(body_text), MAX_TEXT_CHARS)
             log(f"-> Extraction complete (Total: {len(body_text)} chars -> Using first {target_len} chars)")
 
-            enabled = summary_enabled(conn)
             try:
                 if enabled:
                     log(f"4/4 Generating summary with Ollama ({MODEL_NAME})...")
@@ -416,7 +418,7 @@ def retrieve(path: Path, options: dict[str, object], progress: Callable[..., Non
                     published_at=published_at,
                     feed_url=feed_url,
                     feed_title=feed_title,
-                    overwrite=args.ignore_history,
+                    overwrite=overwrite,
                     body=body_text,
                     guid=guid,
                     tags=tags,
