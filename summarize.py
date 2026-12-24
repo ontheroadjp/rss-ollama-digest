@@ -199,7 +199,12 @@ def summarize_text(title, text):
     return ''.join(full_response).strip()
 
 
-def fetch_and_summarize_article(url: str, title: str) -> dict[str, object]:
+def summary_enabled(connection) -> bool:
+    row = connection.execute("SELECT value FROM settings WHERE key='summary_enabled'").fetchone()
+    return row is None or row[0] == 'true'
+
+
+def fetch_and_summarize_article(url: str, title: str, *, enabled: bool = True) -> dict[str, object]:
     """Download an article page, extract main text, and generate its summary and tags."""
     response = requests.get(url, timeout=(5, 30))
     response.raise_for_status()
@@ -211,6 +216,8 @@ def fetch_and_summarize_article(url: str, title: str) -> dict[str, object]:
     )
     if not body_text or len(body_text) < MIN_ARTICLE_TEXT_CHARS:
         raise ValueError("記事本文を抽出できませんでした。")
+    if not enabled:
+        return {"body": body_text, "summary": "", "tags": [], "model": ""}
     summary = summarize_text(title, body_text)
     tags = generate_tags(title, summary)
     return {
@@ -237,7 +244,7 @@ def retrieve(path: Path, options: dict[str, object], progress: Callable[..., Non
     conn = connect_db(path)
     try:
         if args.ignore_history:
-            log("[INFO] Test mode: Will overwrite existing records in DB.")
+            log("[INFO] History override applies only when AI summaries are enabled.")
 
         feeds = conn.execute("SELECT id, url, title, article_limit FROM feeds ORDER BY id").fetchall()
         entries = []
@@ -314,7 +321,10 @@ def retrieve(path: Path, options: dict[str, object], progress: Callable[..., Non
                 continue
 
             # Pre-check in SQLite BEFORE downloading the article page
-            if not args.ignore_history and is_already_processed(conn, url, feed_url, guid):
+            # Never overwrite saved summaries with empty values while generation is paused.
+            enabled = summary_enabled(conn)
+            overwrite = args.ignore_history and enabled
+            if not overwrite and is_already_processed(conn, url, feed_url, guid):
                 log(f"[SKIP] Already in DB ({idx}/{total_entries}): {title}")
                 continue
 
@@ -339,7 +349,7 @@ def retrieve(path: Path, options: dict[str, object], progress: Callable[..., Non
                         feed_url=feed_url,
                         feed_title=feed_title,
                         relevance_score=relevance_score,
-                        overwrite=args.ignore_history,
+                        overwrite=overwrite,
                         guid=guid,
                     )
                     skipped_count += 1
@@ -381,31 +391,34 @@ def retrieve(path: Path, options: dict[str, object], progress: Callable[..., Non
             target_len = min(len(body_text), MAX_TEXT_CHARS)
             log(f"-> Extraction complete (Total: {len(body_text)} chars -> Using first {target_len} chars)")
 
-            # Step 4: Summarize with Ollama
-            log(f"4/4 Generating summary with Ollama ({MODEL_NAME})...")
-            article_start = time.perf_counter()
             try:
-                progress(phase='記事の要約中')
-                summary = summarize_text(title, body_text)
-                if cancelled():
-                    break
-                progress(phase='タグ生成中')
-                tags = generate_tags(title, summary)
-                if cancelled():
-                    break
-                elapsed = time.perf_counter() - article_start
-                log(f"-> Summary complete! (Elapsed: {elapsed:.1f}s)")
+                if enabled:
+                    log(f"4/4 Generating summary with Ollama ({MODEL_NAME})...")
+                    article_start = time.perf_counter()
+                    progress(phase='記事の要約中')
+                    summary = summarize_text(title, body_text)
+                    if cancelled():
+                        break
+                    progress(phase='タグ生成中')
+                    tags = generate_tags(title, summary)
+                    if cancelled():
+                        break
+                    elapsed = time.perf_counter() - article_start
+                    log(f"-> Summary complete! (Elapsed: {elapsed:.1f}s)")
+
+                else:
+                    summary, tags = "", []
 
                 save_article_to_db(
                     conn=conn,
                     url=url,
                     title=title,
                     summary=summary,
-                    model=MODEL_NAME,
+                    model=MODEL_NAME if enabled else "",
                     published_at=published_at,
                     feed_url=feed_url,
                     feed_title=feed_title,
-                    overwrite=args.ignore_history,
+                    overwrite=overwrite,
                     body=body_text,
                     guid=guid,
                     tags=tags,
@@ -414,19 +427,20 @@ def retrieve(path: Path, options: dict[str, object], progress: Callable[..., Non
                 )
                 log(f"-> Saved to SQLite (DB: {os.path.basename(DB_PATH)})")
 
-                summaries_for_notify.append(f"## {title}\nURL: {url}\n\n{summary}\n\n---\n")
+                if enabled:
+                    summaries_for_notify.append(f"## {title}\nURL: {url}\n\n{summary}\n\n---\n")
                 processed_count += 1
                 feed_counts[feed_url] = current_num
             except Exception as e:
                 if sys.stdout.isatty():
                     print()
-                log(f"-> [ERROR] Ollama summarization failed ({url}): {e}")
-                errors.append(f"要約に失敗しました: {url}: {e}")
+                log(f"-> [ERROR] Article processing failed ({url}): {e}")
+                errors.append(f"記事処理に失敗しました: {url}: {e}")
 
         if summaries_for_notify:
             today_str = datetime.date.today().strftime("%Y-%m-%d")
             send_notification(
-                f"**{today_str} New Article Summaries ({processed_count})**\n\n"
+                f"**{today_str} New Article Summaries ({len(summaries_for_notify)})**\n\n"
                 + "\n".join(summaries_for_notify)
             )
         else:

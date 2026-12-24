@@ -379,3 +379,26 @@ def test_fetch_and_summarize_article_rejects_short_extraction(monkeypatch):
 
     with pytest.raises(ValueError, match='抽出'):
         summarize.fetch_and_summarize_article('https://example.test/short', 'Short Post')
+
+
+def test_summary_disabled_preserves_body(tmp_path, monkeypatch):
+    path = tmp_path / 'articles.db'
+    with init_db(path) as connection:
+        connection.execute("INSERT INTO feeds (url) VALUES ('https://example.com/rss')")
+        connection.execute("INSERT INTO settings VALUES ('summary_enabled','false')")
+        summarize.save_article_to_db(connection, "https://example.com/old", "Old", "Summary", "model", "", "feed", "Feed", tags=["AI"])
+        enqueue(connection, options={"ignore_history": True})
+    monkeypatch.setattr(summarize.feedparser, 'parse', lambda url: SimpleNamespace(
+        feed={}, entries=[{"link": "https://example.com/old", "title": "Old"}, {'link': 'https://example.com/post', 'title': 'Post'}], get=lambda key: False))
+    monkeypatch.setattr(summarize.trafilatura, 'fetch_url', lambda url: 'html')
+    monkeypatch.setattr(summarize.trafilatura, 'extract', lambda *args, **kwargs: 'x' * 250)
+    for name in ('summarize_text', 'generate_tags', 'send_notification'):
+        monkeypatch.setattr(summarize, name, lambda *args: pytest.fail('unexpected generation or notification'))
+    process_next(path, Progress())
+    with sqlite3.connect(path) as connection:
+        assert connection.execute('SELECT body, summary, model FROM articles WHERE title="Post"').fetchall() == [('x' * 250, '', '')]
+        assert connection.execute("SELECT summary, model, name FROM articles a JOIN article_tags t ON a.id=t.article_id JOIN tags ON tags.id=t.tag_id WHERE title='Old'").fetchone() == ("Summary", "model", "AI")
+    monkeypatch.setattr(summarize.requests, 'get', lambda *args, **kw: SimpleNamespace(
+        text='html', raise_for_status=lambda: None))
+    assert summarize.fetch_and_summarize_article('https://example.com/post', 'Post', enabled=False) == {
+        'body': 'x' * 250, 'summary': '', 'model': '', 'tags': []}
