@@ -40,6 +40,10 @@ class TimezoneInput(BaseModel):
     timezone: str
 
 
+class SummarySettingsInput(BaseModel):
+    enabled: bool
+
+
 class InterestSettingsInput(BaseModel):
     enabled: bool
     threshold: int = Field(default=50, ge=0, le=100)
@@ -168,6 +172,16 @@ def create_app(path: Path | None = None, *, run_executor: bool = True) -> FastAP
     def timezone(value: TimezoneInput):
         services.update_timezone(database, value.model_dump())
         return {'ok': True}
+
+    @application.put('/api/settings/summary')
+    def summary_settings(value: SummarySettingsInput):
+        services.update_summary(database, value.enabled)
+        return {"ok": True}
+
+    @application.post('/admin/settings/summary', name='update_summary', include_in_schema=False)
+    def summary_form(summary_enabled: bool = Form(False)):
+        services.update_summary(database, summary_enabled)
+        return destination('basic')
 
     @application.put('/api/settings/interest')
     def interest_settings(value: InterestSettingsInput):

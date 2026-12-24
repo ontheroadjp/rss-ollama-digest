@@ -139,6 +139,7 @@ def get_settings(path: Path) -> dict[str, str]:
         'schedule_mode': 'disabled',
         'schedule_interval': '60',
         'schedule_time': '09:00',
+        'summary_enabled': 'true',
         'interest_filter_enabled': 'false',
         'interest_score_threshold': str(interest.DEFAULT_SCORE_THRESHOLD),
         'interest_profile': '',
@@ -224,6 +225,16 @@ def update_schedule(path: Path, form: dict[str, str]) -> None:
             message = f"自動取得が毎日 {daily_time}（{zone}）に設定されました。"
         settings_changed(connection, message, before, after)
     return
+
+
+def update_summary(path: Path, enabled: bool) -> None:
+    with connect_db(path) as connection:
+        connection.execute('BEGIN IMMEDIATE')
+        before = {'summary_enabled': str(summarize.summary_enabled(connection)).lower()}
+        value = str(enabled).lower()
+        settings_changed(connection, 'AI要約設定を変更しました。', before, {'summary_enabled': value})
+        connection.execute("INSERT INTO settings (key, value) VALUES ('summary_enabled', ?) "
+                           "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (value,))
 
 
 def update_timezone(path: Path, form: dict[str, str]) -> None:
@@ -560,7 +571,8 @@ def update_skipped_article_state(path: Path, article_id: int, status: int) -> di
         raise ServiceError('有効な記事 URL ではありません。', 400)
 
     try:
-        result = summarize.fetch_and_summarize_article(url, title)
+        enabled = get_settings(path)['summary_enabled'] == 'true'
+        result = summarize.fetch_and_summarize_article(url, title, enabled=enabled)
     except requests.RequestException as exc:
         logging.warning("Failed to fetch or summarize skipped article %s (%s): %s", article_id, url, exc)
         raise ServiceError('記事本文の取得または要約に失敗しました。', 502) from exc

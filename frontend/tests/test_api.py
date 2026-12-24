@@ -270,7 +270,7 @@ def test_api_skipped_articles_list_feedback_and_promotion(api, monkeypatch):
     monkeypatch.setattr(
         summarize,
         'fetch_and_summarize_article',
-        lambda url, title: {'body': '抽出本文' * 60, 'summary': '昇格要約', 'tags': ['救済', 'AI'], 'model': 'qwen3.5:4b'},
+        lambda url, title, *, enabled=True: {'body': '抽出本文' * 60, 'summary': '昇格要約', 'tags': ['救済', 'AI'], 'model': 'qwen3.5:4b'},
     )
     promoted = client.put(f"/api/skipped-articles/{rows['Skipped 3']}/state", json={'is_read': 2})
     assert promoted.status_code == 200
@@ -313,7 +313,7 @@ def test_api_skipped_articles_error_handling(api, monkeypatch):
     assert client.put(f"/api/skipped-articles/{rows['Unsafe']}/state", json={'is_read': 2}).status_code == 400
     assert client.put(f"/api/skipped-articles/{rows['Fail']}/state", json={'is_read': 0}).status_code == 422
 
-    def fail_promote(url, title):
+    def fail_promote(url, title, *, enabled):
         raise services.requests.ConnectionError('ollama down')
 
     monkeypatch.setattr(summarize, 'fetch_and_summarize_article', fail_promote)
@@ -349,3 +349,11 @@ def test_api_state_updates_record_and_clear_evaluated_at(api):
     with sqlite3.connect(path) as connection:
         skip_evaluated_at = connection.execute('SELECT evaluated_at FROM articles WHERE id = ?', (skip_id,)).fetchone()[0]
     assert skip_evaluated_at is not None
+
+
+def test_summary_setting(api):
+    client, path = api
+    assert client.get('/api/settings').json()['summary_enabled'] == 'true'
+    for enabled in (False, True):
+        assert client.put('/api/settings/summary', json={'enabled': enabled}).is_success
+        assert client.get('/api/settings').json()['summary_enabled'] == str(enabled).lower()

@@ -78,7 +78,7 @@
         <div class="meta"><span>{{ article.published_at or '公開日時なし' }}</span><span>{{ article.model }}</span>{% if article.relevance_score is not none %}<span class="score-badge">おすすめ度 {{ article.relevance_score }}</span>{% else %}<span class="score-badge score-badge-unscored">おすすめ度 未採点</span>{% endif %}</div>
         <h2>{% if article.safe_url %}<a href="{{ article.safe_url }}" target="_blank" rel="noopener noreferrer">{{ article.title }} ↗</a>{% else %}{{ article.title }}{% endif %}</h2>
         <p class="feed-name">{{ article.source_title or 'フィード不明' }}</p>
-        <p class="summary">{{ article.summary }}</p>
+        <p class="summary">{{ article.summary or '未要約' }}</p>
         <p class="saved">保存日時 {{ article.created_at }}</p>
         {% if article.tags %}<p class="tags">{% for tag in article.tags %}<a data-tag-id="{{ tag.id }}" href="{{ url_for('index').include_query_params(q=query, feed=feed_id, status=status, sort=sort, tag=tag.id) }}">{{ tag.name }}</a> {% endfor %}</p>{% endif %}
         <form class="read-form" data-article-id="{{ article.id }}" method="post" action="{{ url_for('update_read_status', article_id=article.id) }}">

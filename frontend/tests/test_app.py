@@ -440,7 +440,7 @@ def test_skipped_page_navigation_listing_and_form_actions(client, monkeypatch):
     monkeypatch.setattr(
         summarize,
         'fetch_and_summarize_article',
-        lambda url, title: {'body': '本文' * 120, 'summary': '救済された要約', 'tags': ['昇格'], 'model': 'qwen3.5:4b'},
+        lambda url, title, *, enabled=True: {'body': '本文' * 120, 'summary': '救済された要約', 'tags': ['昇格'], 'model': 'qwen3.5:4b'},
     )
     after_promote = client.post('/skipped/22/state', data={'is_read': '2', 'feed': '', 'status': '0', 'page': '1'}, follow_redirects=True).text
     assert '0 件のスキップ済み記事' in after_promote
@@ -465,3 +465,11 @@ def test_interest_settings_form_layout_and_styles(client):
     assert '.interest-settings input { flex: none;' in css
     assert '.interest-settings textarea {' in css and 'min-height: 14rem;' in css
     assert '.score-badge-unscored {' in css
+
+
+def test_summary_switch(client):
+    assert 'AI要約を有効にする' in client.get('/admin?tab=basic').text
+    client.post('/admin/settings/summary')
+    assert client.get('/api/settings').json()['summary_enabled'] == 'false'
+    client.post('/admin/settings/summary', data={'summary_enabled': 'true'})
+    assert client.get('/api/settings').json()['summary_enabled'] == 'true'

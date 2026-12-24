@@ -16,6 +16,12 @@
   {% if error %}<p class="message" role="alert">{{ error }}</p>{% endif %}
   {% if tab == 'basic' %}
   <h2>基本設定</h2>
+  <h3>AI要約</h3>
+  <form action="{{ url_for('update_summary') }}" method="post">
+    <label class="interest-toggle"><input type="checkbox" role="switch" name="summary_enabled" value="true" {% if settings.summary_enabled == 'true' %}checked{% endif %}> AI要約を有効にする</label>
+    <p>オフでも記事と本文を取得します。要約とタグは生成せず、オンに戻しても過去の記事は再要約しません。</p>
+    <button type="submit">AI要約設定を保存</button>
+  </form>
   <h3>RSS フィードの自動取得</h3>
   <p>最終更新時刻: {{ last_updated or 'まだ正常に完了した取得はありません' }}</p>
   <p>次回の更新予定時刻: {{ next_update or '自動取得は無効です' }}</p>
