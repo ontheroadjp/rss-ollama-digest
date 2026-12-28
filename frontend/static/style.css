@@ -24,7 +24,6 @@ input { flex: 1; }
 select { max-width: 45%; }
 form[role="search"] { flex-wrap: wrap; }
 form[role="search"] input#q { flex: 1 1 14rem; }
-@media (max-width: 600px) { form[role="search"] { flex-wrap: wrap; } form[role="search"] input#q { flex-basis: 100%; } form[role="search"] select { max-width: none; flex: 1; } }
 button { border: 0; background: #245b49; color: white; cursor: pointer; }
 .stop-button { background: #a52e32; }
 .tags a, .tag-list a { display: inline-block; background: #e5eee7; border-radius: 1rem; padding: .2rem .7rem; font-size: .85rem; text-decoration: none; }
@@ -65,3 +64,24 @@ nav { display: flex; justify-content: center; gap: 24px; margin: 32px 0; }
 .activity-entry pre { white-space: pre-wrap; }
 #progress-bar { width: 100%; }
 #progress-detail { overflow-wrap: anywhere; }
+
+/* Keep last: these rules override equally specific ones above. */
+@media (max-width: 600px) {
+  main { padding: 24px 16px; overflow-wrap: anywhere; }
+  article, .message, .activity-entry { padding: 16px; }
+  .header-links { float: none; margin: 0; }
+  .tags { display: flex; flex-wrap: wrap; gap: 8px; }
+  .header-links a, nav a, .tags a, .tag-list a { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; }
+  form { flex-wrap: wrap; }
+  /* iOS zooms the page when a focused field is smaller than 16px. */
+  input, select, textarea, button { min-height: 44px; font-size: max(16px, 1rem); }
+  input[type="checkbox"], input[type="radio"] { min-height: 0; }
+  form > label { flex: 1 1 100%; }
+  form > label:has(input) { display: flex; align-items: center; gap: 8px; min-height: 44px; }
+  form > label > input { flex: none; }
+  form > input, form > select { flex: 1 1 100%; max-width: none; }
+  form[role="search"] select { flex: 1 1 8rem; max-width: none; }
+  form[role="search"] select#feed { flex-basis: 100%; }
+  .feed-row { flex-direction: column; align-items: stretch; }
+  .read-form button { flex: 1 1 auto; }
+}
